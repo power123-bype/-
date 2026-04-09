@@ -1,0 +1,7 @@
+split,days,total_profit,average_daily_profit,profit_volatility,max_drawdown,sharpe_ratio,total_degradation_cost,market,strategy_id,battery_scale,battery_label,energy_capacity_mwh,power_capacity_mw
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,0.5,scale_0.5,0.5,0.25
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,1,scale_1,1,0.5
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,2,scale_2,2,1
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,0.5,scale_0.5,0.5,0.25
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,1,scale_1,1,0.5
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,2,scale_2,2,1

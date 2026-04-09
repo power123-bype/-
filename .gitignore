@@ -1,0 +1,20 @@
+.venv/
+.tmp-tests/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+
+# Local raw/derived data that is too large for normal Git push
+data/raw/
+data/processed/
+reports/figures/
+
+# Keep report notes and tables versioned when needed
+!reports/
+!reports/tables/
+!reports/tables/**
+!reports/notes/
+!reports/notes/**

@@ -1,0 +1,102 @@
+[project]
+name = "????????"
+encoding = "utf-8"
+
+[market]
+zone = "DK_1"
+currency = "EUR"
+timezone = "Europe/Copenhagen"
+frequency = "60min"
+forecast_horizon_hours = 24
+target_column = "DK_1_price_day_ahead"
+load_forecast_column = "DK_1_load_forecast_entsoe_transparency"
+
+[dataset]
+raw_file = "data/processed/source_data/dk1_master_dataset.csv"
+processed_dir = "data/processed"
+utc_column = "utc_timestamp"
+local_column = "cet_cest_timestamp"
+target_column = "DK_1_price_day_ahead"
+required_columns = [
+    "utc_timestamp",
+    "cet_cest_timestamp",
+    "DK_1_price_day_ahead",
+    "DK_1_load_forecast_entsoe_transparency",
+    "DK_1_load_actual_entsoe_transparency",
+    "DK_1_solar_generation_forecast_entsoe",
+    "DK_1_wind_generation_forecast_entsoe",
+    "DK_1_wind_onshore_generation_forecast_entsoe",
+    "DK_1_wind_offshore_generation_forecast_entsoe",
+    "DK_1_solar_generation_actual",
+    "DK_1_wind_generation_actual",
+    "DK_1_wind_onshore_generation_actual",
+    "DK_1_wind_offshore_generation_actual",
+]
+forecast_safe_columns = [
+    "DK_1_load_forecast_entsoe_transparency",
+    "DK_1_solar_generation_forecast_entsoe",
+    "DK_1_wind_generation_forecast_entsoe",
+]
+analysis_only_columns = [
+    "DK_1_load_actual_entsoe_transparency",
+    "DK_1_solar_generation_actual",
+    "DK_1_wind_generation_actual",
+    "DK_1_wind_onshore_generation_actual",
+    "DK_1_wind_offshore_generation_actual",
+]
+
+[data_sources]
+opsd_file = "data/raw/time_series_60min_singleindex.csv"
+output_dir = "data/processed/source_data"
+comparison_report = "data/processed/source_data/source_comparison.json"
+
+[data_sources.entsoe]
+enabled = true
+base_url = "https://web-api.tp.entsoe.eu/api"
+token_env_var = "ENTSOE_API_TOKEN"
+area_eic = "10YDK-1--------W"
+
+[split.train]
+start = "2015-01-01"
+end = "2018-12-31"
+
+[split.validation]
+start = "2019-01-01"
+end = "2019-06-30"
+
+[split.test]
+start = "2019-07-01"
+end = "2019-12-31"
+
+[split.stress_test]
+start = "2020-01-01"
+end = "2020-06-30"
+
+[forecast]
+model_ids = ["naive_24h", "naive_168h", "linear_baseline", "lightgbm_point", "lightgbm_quantile"]
+point_model = "lightgbm_point"
+quantile_model = "lightgbm_quantile"
+quantiles = [0.1, 0.5, 0.9]
+calendar_features = ["hour_of_day", "day_of_week", "month_of_year", "is_weekend"]
+lag_hours = [24, 168]
+rolling_windows = [24, 168]
+
+[battery]
+energy_capacity_mwh = 1.0
+power_capacity_mw = 0.5
+charge_efficiency = 0.95
+discharge_efficiency = 0.95
+initial_soc_mwh = 0.5
+terminal_soc_policy = "equal_to_initial"
+
+[backtest]
+strategy_ids = ["oracle", "point_forecast", "quantile_conservative"]
+default_risk_strategy = "quantile_conservative"
+risk_quantile = 0.1
+degradation_cost_eur_per_mwh = 25.0
+output_dir = "data/processed/backtest"
+
+[paths]
+figures_dir = "reports/figures"
+tables_dir = "reports/tables"
+notes_dir = "reports/notes"

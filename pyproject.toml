@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "power-trading-research"
+version = "0.1.0"
+description = "Research scaffold for day-ahead power price forecasting and risk-constrained storage arbitrage."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["lightgbm>=4.0"]
+
+[project.scripts]
+build-master-data = "power_trading_research.cli:console_build_master_data"
+audit-entsoe-coverage = "power_trading_research.cli:console_audit_entsoe_coverage"
+prepare-data = "power_trading_research.cli:console_prepare_data"
+build-features = "power_trading_research.cli:console_build_features"
+train-forecast = "power_trading_research.cli:console_train_forecast"
+run-backtest = "power_trading_research.cli:console_run_backtest"
+make-report-assets = "power_trading_research.cli:console_make_report_assets"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,165 @@
+{
+  "market": "DK_1",
+  "generated_at_utc": "2026-04-09T18:02:25.678803+00:00",
+  "table_files": {
+    "forecast_metrics_summary.csv": "D:\\file\\NTU Homework\\电力交易\\reports\\tables\\forecast_metrics_summary.csv",
+    "forecast_ablation_summary.csv": "D:\\file\\NTU Homework\\电力交易\\reports\\tables\\forecast_ablation_summary.csv",
+    "strategy_backtest_summary.csv": "D:\\file\\NTU Homework\\电力交易\\reports\\tables\\strategy_backtest_summary.csv",
+    "risk_sensitivity_summary.csv": "D:\\file\\NTU Homework\\电力交易\\reports\\tables\\risk_sensitivity_summary.csv",
+    "battery_sensitivity_summary.csv": "D:\\file\\NTU Homework\\电力交易\\reports\\tables\\battery_sensitivity_summary.csv"
+  },
+  "note_files": [
+    "D:\\file\\NTU Homework\\电力交易\\reports\\notes\\thesis_outline.md",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\notes\\defense_storyline.md",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\notes\\chapter_notes.md"
+  ],
+  "planned_figure_files": [
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\project_overview_framework.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\market_storage_mechanism.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\price_time_series_distribution.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\renewables_load_price_linkage.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\forecast_comparison.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\quantile_prediction_interval.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\feature_importance.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\storage_soc_profile.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\dispatch_schedule.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\cumulative_profit.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\risk_return_comparison.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\max_drawdown.png",
+    "D:\\file\\NTU Homework\\电力交易\\reports\\figures\\parameter_sensitivity.png"
+  ],
+  "table_row_counts": {
+    "forecast_metrics_summary.csv": 20,
+    "forecast_ablation_summary.csv": 20,
+    "strategy_backtest_summary.csv": 12,
+    "risk_sensitivity_summary.csv": 8,
+    "battery_sensitivity_summary.csv": 6
+  },
+  "best_validation_forecast_model": {
+    "market": "DK_1",
+    "model_id": "lightgbm_point",
+    "backend": "lightgbm_regression",
+    "split": "validation",
+    "row_count": "4343",
+    "mae": "5.31500637",
+    "rmse": "7.601118525",
+    "smape": "0.2101466614",
+    "pinball_loss": "",
+    "prediction_interval_coverage": ""
+  },
+  "best_test_forecast_model": {
+    "market": "DK_1",
+    "model_id": "lightgbm_quantile",
+    "backend": "lightgbm_quantile",
+    "split": "test",
+    "row_count": "4417",
+    "mae": "4.453065857",
+    "rmse": "6.476334813",
+    "smape": "0.1471260525",
+    "pinball_loss": "1.455095673",
+    "prediction_interval_coverage": "0.734661535"
+  },
+  "best_stress_test_forecast_model": {
+    "market": "DK_1",
+    "model_id": "linear_baseline",
+    "backend": "ordinary_least_squares",
+    "split": "stress_test",
+    "row_count": "4319",
+    "mae": "5.525191965",
+    "rmse": "7.147723489",
+    "smape": "0.4172660773",
+    "pinball_loss": "",
+    "prediction_interval_coverage": ""
+  },
+  "best_test_strategy": {
+    "split": "test",
+    "strategy_id": "oracle",
+    "days": "183",
+    "total_profit": "51.3315",
+    "average_daily_profit": "0.2805",
+    "profit_volatility": "1.889345451",
+    "max_drawdown": "0",
+    "sharpe_ratio": "0.1484641148",
+    "total_degradation_cost": "168.75",
+    "market": "DK_1"
+  },
+  "best_test_deployable_strategy": {
+    "split": "test",
+    "strategy_id": "quantile_conservative",
+    "days": "183",
+    "total_profit": "0",
+    "average_daily_profit": "0",
+    "profit_volatility": "0",
+    "max_drawdown": "0",
+    "sharpe_ratio": "",
+    "total_degradation_cost": "0",
+    "market": "DK_1"
+  },
+  "best_stress_test_strategy": {
+    "split": "stress_test",
+    "strategy_id": "oracle",
+    "days": "179",
+    "total_profit": "18.84",
+    "average_daily_profit": "0.1052513966",
+    "profit_volatility": "0.9161205496",
+    "max_drawdown": "0",
+    "sharpe_ratio": "0.1148881517",
+    "total_degradation_cost": "137.5",
+    "market": "DK_1"
+  },
+  "best_stress_test_deployable_strategy": {
+    "split": "stress_test",
+    "strategy_id": "point_forecast",
+    "days": "179",
+    "total_profit": "0",
+    "average_daily_profit": "0",
+    "profit_volatility": "0",
+    "max_drawdown": "0",
+    "sharpe_ratio": "",
+    "total_degradation_cost": "0",
+    "market": "DK_1"
+  },
+  "data_source_summary": {
+    "selection_strategy": "entsoe_preferred_with_opsd_fallback",
+    "entsoe_new_fields_vs_opsd": [
+      "DK_1_solar_generation_forecast_entsoe",
+      "DK_1_wind_onshore_generation_forecast_entsoe",
+      "DK_1_wind_offshore_generation_forecast_entsoe",
+      "DK_1_wind_generation_forecast_entsoe"
+    ],
+    "thesis_chain_columns": [
+      "DK_1_price_day_ahead",
+      "DK_1_load_forecast_entsoe_transparency",
+      "DK_1_solar_generation_forecast_entsoe",
+      "DK_1_wind_generation_forecast_entsoe"
+    ],
+    "forecast_safe_usable_column_count": 3,
+    "supports_thesis_chain": true,
+    "continuity_break_count": 0
+  },
+  "backtest_summary": {
+    "market": "DK_1",
+    "hourly_dispatch_path": "D:\\file\\NTU Homework\\电力交易\\data\\processed\\backtest\\hourly_dispatch.csv",
+    "daily_results_path": "D:\\file\\NTU Homework\\电力交易\\data\\processed\\backtest\\daily_strategy_results.csv",
+    "strategy_summary_path": "D:\\file\\NTU Homework\\电力交易\\data\\processed\\backtest\\strategy_summary.csv",
+    "risk_sensitivity_path": "D:\\file\\NTU Homework\\电力交易\\data\\processed\\backtest\\risk_sensitivity.csv",
+    "battery_sensitivity_path": "D:\\file\\NTU Homework\\电力交易\\data\\processed\\backtest\\battery_sensitivity.csv",
+    "dispatch_row_count": 142488,
+    "daily_row_count": 5937,
+    "strategy_summary_count": 12,
+    "risk_sensitivity_count": 8,
+    "battery_sensitivity_count": 6,
+    "skipped_non_24h_days": 13,
+    "best_test_strategy": {
+      "strategy_id": "oracle",
+      "split": "test",
+      "total_profit": "51.3315"
+    },
+    "best_stress_test_strategy": {
+      "strategy_id": "oracle",
+      "split": "stress_test",
+      "total_profit": "18.84"
+    },
+    "degradation_cost_eur_per_mwh": 25.0
+  }
+}

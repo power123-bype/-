@@ -1,0 +1,9 @@
+split,days,total_profit,average_daily_profit,profit_volatility,max_drawdown,sharpe_ratio,total_degradation_cost,market,strategy_id,risk_multiplier
+test,183,-18.017,-0.09845355191,1.05607328,19.971,-0.09322606091,70,DK_1,quantile_conservative,0
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,0.5
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,1
+test,183,0,0,0,0,,0,DK_1,quantile_conservative,1.5
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,0
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,0.5
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,1
+stress_test,179,0,0,0,0,,0,DK_1,quantile_conservative,1.5

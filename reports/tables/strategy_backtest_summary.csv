@@ -1,0 +1,13 @@
+split,strategy_id,days,total_profit,average_daily_profit,profit_volatility,max_drawdown,sharpe_ratio,total_degradation_cost,market
+stress_test,oracle,179,18.84,0.1052513966,0.9161205496,0,0.1148881517,137.5,DK_1
+stress_test,point_forecast,179,0,0,0,0,,0,DK_1
+stress_test,quantile_conservative,179,0,0,0,0,,0,DK_1
+test,oracle,183,51.3315,0.2805,1.889345451,0,0.1484641148,168.75,DK_1
+test,point_forecast,183,-18.017,-0.09845355191,1.05607328,19.971,-0.09322606091,70,DK_1
+test,quantile_conservative,183,0,0,0,0,,0,DK_1
+train,oracle,1437,376.9925,0.2623469033,1.992818065,0,0.1316461888,1350,DK_1
+train,point_forecast,1437,195.534,0.1360709812,1.465239246,0.5175,0.09286605007,515,DK_1
+train,quantile_conservative,1437,0,0,0,0,,0,DK_1
+validation,oracle,180,77.0755,0.4281972222,2.420461825,0,0.1769072405,467.5,DK_1
+validation,point_forecast,180,19.1705,0.1065027778,2.059911627,7.4745,0.05170259559,47.5,DK_1
+validation,quantile_conservative,180,0,0,0,0,,0,DK_1
