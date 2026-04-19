@@ -12,6 +12,11 @@ class FeatureRegistry:
     calendar_features: tuple[str, ...]
     lag_features: tuple[str, ...]
     rolling_features: tuple[str, ...]
+    target_ramp_features: tuple[str, ...]
+    exogenous_ramp_features: tuple[str, ...]
+    previous_day_shape_features: tuple[str, ...]
+    cyclical_time_features: tuple[str, ...]
+    regime_features: tuple[str, ...]
 
 
 SUPPORTED_CALENDAR_FEATURES = (
@@ -27,7 +32,28 @@ def default_feature_registry(config: ProjectConfig) -> FeatureRegistry:
     rolling_features = tuple(
         feature
         for window in config.forecast.rolling_windows
-        for feature in (f"target_rolling_mean_{window}h", f"target_rolling_std_{window}h")
+        for statistic in config.forecast.rolling_statistics
+        for feature in (f"target_rolling_{statistic}_{window}h",)
+    )
+    target_ramp_features = tuple(f"target_diff_{lag}h" for lag in config.forecast.ramp_hours)
+    exogenous_ramp_features = tuple(
+        f"{column}_diff_{lag}h"
+        for column in config.dataset.forecast_safe_columns
+        for lag in config.forecast.ramp_hours
+    )
+    previous_day_shape_features = (
+        "prev_day_mean",
+        "prev_day_min",
+        "prev_day_max",
+        "prev_day_spread",
+    )
+    cyclical_time_features = ("hour_sin", "hour_cos", "dow_sin", "dow_cos") if config.forecast.enable_cyclical_time_features else ()
+    regime_features = (
+        'target_realized_volatility_7d',
+        'target_realized_volatility_30d',
+        'target_negative_price_share_7d',
+        'target_average_daily_spread_7d',
+        'target_spike_count_7d',
     )
     return FeatureRegistry(
         forecast_safe_raw_columns=config.dataset.forecast_safe_columns,
@@ -35,6 +61,11 @@ def default_feature_registry(config: ProjectConfig) -> FeatureRegistry:
         calendar_features=config.forecast.calendar_features,
         lag_features=lag_features,
         rolling_features=rolling_features,
+        target_ramp_features=target_ramp_features,
+        exogenous_ramp_features=exogenous_ramp_features,
+        previous_day_shape_features=previous_day_shape_features,
+        cyclical_time_features=cyclical_time_features,
+        regime_features=regime_features,
     )
 
 

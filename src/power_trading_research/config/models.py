@@ -93,9 +93,36 @@ class ForecastSpec:
     point_model: str
     quantile_model: str
     quantiles: tuple[float, ...]
+    scenario_quantiles: tuple[float, ...]
+    conformal_interval_levels: tuple[float, ...]
     calendar_features: tuple[str, ...]
     lag_hours: tuple[int, ...]
     rolling_windows: tuple[int, ...]
+    rolling_statistics: tuple[str, ...]
+    ramp_hours: tuple[int, ...]
+    enable_cyclical_time_features: bool
+    negative_price_threshold_eur_per_mwh: float
+    low_price_threshold_eur_per_mwh: float
+    profitable_label_horizon_hours: int
+    profitable_label_margin_eur_per_mwh: float
+    profitable_side_threshold_objective: str
+    spike_window_hours: int
+    spike_tail_probability: float
+    ensemble_linear_weight: float
+    lgbm_num_boost_round: int
+    lgbm_early_stopping_rounds: int
+    point_selection_metric: str
+    quantile_selection_metric: str
+    lgbm_tuning_grid: 'LightGBMTuningGrid'
+
+
+@dataclass(frozen=True)
+class LightGBMTuningGrid:
+    num_leaves: tuple[int, ...]
+    min_data_in_leaf: tuple[int, ...]
+    feature_fraction: tuple[float, ...]
+    lambda_l2: tuple[float, ...]
+    learning_rate: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -111,10 +138,34 @@ class BatterySpec:
 @dataclass(frozen=True)
 class BacktestSpec:
     strategy_ids: tuple[str, ...]
+    deployable_strategy_ids: tuple[str, ...]
     default_risk_strategy: str
     risk_quantile: float
+    degradation_accounting_mode: str
+    degradation_cost_source: str
     degradation_cost_eur_per_mwh: float
+    degradation_capex_eur_per_kwh: float
+    degradation_cycle_life_efc: float
+    degradation_eol_soh: float
+    degradation_replacement_fraction: float
     output_dir: Path
+    tuning_split: str
+    planning_horizon_hours: int
+    execution_horizon_hours: int
+    risk_multiplier_grid: tuple[float, ...]
+    spread_threshold_grid_eur_per_mwh: tuple[float, ...]
+    cvar_lambda_grid: tuple[float, ...]
+    price_band_margin_grid_eur_per_mwh: tuple[float, ...]
+    opportunity_score_gate_grid: tuple[float, ...]
+    charge_opportunity_score_gate_grid: tuple[float, ...]
+    sell_opportunity_score_gate_grid: tuple[float, ...]
+    dispatch_power_scale_grid: tuple[float, ...]
+    max_inventory_days_grid: tuple[int, ...]
+    regime_min_validation_days: int
+    opportunity_soft_gate_delta: float
+    cycle_signal_bias_eur_per_mwh: float
+    adaptive_interval_width_quantile: float
+    strategy_selection_metric: str
 
 
 @dataclass(frozen=True)
@@ -129,6 +180,7 @@ class ProjectConfig:
     project_root: Path
     project_name: str
     encoding: str
+    experiment_id: str | None
     market: MarketSpec
     dataset: DatasetSpec
     data_sources: DataSourceSpec

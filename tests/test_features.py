@@ -17,6 +17,7 @@ class FeatureRegistryTests(unittest.TestCase):
         self.assertIn('DK_1_load_forecast_entsoe_transparency', registry.forecast_safe_raw_columns)
         self.assertIn('DK_1_solar_generation_forecast_entsoe', registry.forecast_safe_raw_columns)
         self.assertIn('DK_1_wind_generation_actual', registry.analysis_only_raw_columns)
+        self.assertIn('target_realized_volatility_30d', registry.regime_features)
         self.assertFalse(any(column.endswith('_actual') for column in registry.forecast_safe_raw_columns))
 
 

@@ -1,0 +1,2 @@
+market,selected_strategy_id,regime_bucket,regime_parameter_source,spread_threshold_eur_per_mwh,price_band_margin_eur_per_mwh,charge_opportunity_score_gate,sell_opportunity_score_gate,dispatch_power_scale,validation_day_count
+DK_1,spread_threshold,global,global,5,0,0,0,1,

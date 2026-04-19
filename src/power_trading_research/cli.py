@@ -4,13 +4,20 @@ import argparse
 import sys
 from pathlib import Path
 
-from .analysis import build_report_asset_manifest, generate_report_assets
+from .analysis import (
+    build_report_asset_manifest,
+    generate_report_assets,
+    run_thesis_core_eval,
+    run_thesis_gap_diagnosis,
+)
 from .backtest import build_strategy_manifest, run_backtest, validate_backtest_spec
 from .config import load_project_config, validate_config_paths
 from .data import build_master_dataset, prepare_dataset, run_entsoe_coverage_audit
+from .degradation import degradation_label, resolve_degradation_spec
 from .features import build_feature_dataset, default_feature_registry, validate_feature_registry
 from .forecast import build_forecast_layouts, train_forecast_models, validate_forecast_spec
 from .optimization import build_dispatch_schema, validate_battery_spec
+from .robustness import run_rolling_robustness
 
 DEFAULT_CONFIG_PATH = Path('configs/project.toml')
 
@@ -29,10 +36,19 @@ def build_parser() -> argparse.ArgumentParser:
         ('build-features', 'Build leakage-safe forecasting features from prepared data.'),
         ('train-forecast', 'Train the fixed forecasting model set.'),
         ('run-backtest', 'Run daily battery arbitrage backtests.'),
+        ('run-degradation-sensitivity', 'Run degradation-accounting sensitivity comparisons.'),
+        ('run-thesis-core-eval', 'Run a lightweight thesis-stage core comparison without giant backtest artifacts.'),
+        ('run-thesis-gap-diagnosis', 'Diagnose the remaining gap between thesis base case and upper bound.'),
+        ('run-robustness', 'Run rolling-origin robustness checks across multiple unseen windows.'),
         ('make-report-assets', 'Generate report tables and narrative notes.'),
     ):
         subparser = subparsers.add_parser(command_name, help=help_text)
         subparser.add_argument('--config', default=str(DEFAULT_CONFIG_PATH), help='Path to the TOML config file.')
+        subparser.add_argument(
+            '--experiment-id',
+            default='',
+            help='Optional experiment namespace for downstream outputs only.',
+        )
 
     return parser
 
@@ -42,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        config = load_project_config(args.config)
+        config = load_project_config(args.config, experiment_id=args.experiment_id)
     except Exception as exc:  # pragma: no cover - defensive CLI boundary
         print(f'Failed to load config: {exc}', file=sys.stderr)
         return 2
@@ -54,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         'build-features': _handle_build_features,
         'train-forecast': _handle_train_forecast,
         'run-backtest': _handle_run_backtest,
+        'run-degradation-sensitivity': _handle_run_degradation_sensitivity,
+        'run-thesis-core-eval': _handle_run_thesis_core_eval,
+        'run-thesis-gap-diagnosis': _handle_run_thesis_gap_diagnosis,
+        'run-robustness': _handle_run_robustness,
         'make-report-assets': _handle_make_report_assets,
     }
 
@@ -85,6 +105,22 @@ def console_train_forecast() -> None:
 
 def console_run_backtest() -> None:
     raise SystemExit(main(['run-backtest', *sys.argv[1:]]))
+
+
+def console_run_degradation_sensitivity() -> None:
+    raise SystemExit(main(['run-degradation-sensitivity', *sys.argv[1:]]))
+
+
+def console_run_thesis_core_eval() -> None:
+    raise SystemExit(main(['run-thesis-core-eval', *sys.argv[1:]]))
+
+
+def console_run_thesis_gap_diagnosis() -> None:
+    raise SystemExit(main(['run-thesis-gap-diagnosis', *sys.argv[1:]]))
+
+
+def console_run_robustness() -> None:
+    raise SystemExit(main(['run-robustness', *sys.argv[1:]]))
 
 
 def console_make_report_assets() -> None:
@@ -262,12 +298,13 @@ def _handle_run_backtest(config):
     manifest = build_strategy_manifest(config)
 
     lines = _header_lines('run-backtest', config)
+    degradation_spec = resolve_degradation_spec(config.backtest, config.battery)
     lines.append(
         'Battery spec: '
         f'energy={config.battery.energy_capacity_mwh}MWh, '
         f'power={config.battery.power_capacity_mw}MW, '
         f'initial_soc={config.battery.initial_soc_mwh}MWh, '
-        f'degradation={config.backtest.degradation_cost_eur_per_mwh}EUR/MWh'
+        f'degradation={degradation_label(degradation_spec)}'
     )
     lines.append('Strategies: ' + ', '.join(manifest.strategy_ids))
     lines.append('Dispatch fields: ' + ', '.join(dispatch_schema.output_fields))
@@ -293,6 +330,86 @@ def _handle_run_backtest(config):
             f'summary={result.summary_rows}, skipped_non_24h_days={result.skipped_days}'
         )
     lines.append('Next step: run make-report-assets to materialize tables and thesis notes.')
+    return lines, issues
+
+
+def _handle_run_degradation_sensitivity(config):
+    from .analysis.degradation_sensitivity import run_degradation_sensitivity
+
+    issues = validate_config_paths(config)
+    issues.extend(validate_battery_spec(config.battery))
+    issues.extend(validate_backtest_spec(config))
+
+    lines = _header_lines('run-degradation-sensitivity', config)
+    lines.append('Sensitivity scenarios: discharge_only at 0/5/10/15/25, both_side_throughput at 25, plus one CAPEX-derived discharge_only case.')
+
+    if not issues:
+        try:
+            result = run_degradation_sensitivity(config)
+        except Exception as exc:
+            issues.append(str(exc))
+            lines.append(f'Run-degradation-sensitivity failed: {exc}')
+            lines.append('Next step: run train-forecast first or inspect the backtest input artifacts.')
+            return lines, issues
+
+        lines.append(f'Sensitivity summary table: {result.summary_table_path}')
+        lines.append(f'Sensitivity summary json: {result.summary_json_path}')
+        lines.append(f'Sensitivity note: {result.note_path}')
+        lines.append(f'Scenarios run: {result.scenario_count}')
+    lines.append('Next step: compare thesis base case, conservative case, and no-degradation upper bound.')
+    return lines, issues
+
+
+def _handle_run_thesis_core_eval(config):
+    issues = validate_config_paths(config)
+    issues.extend(validate_battery_spec(config.battery))
+    issues.extend(validate_backtest_spec(config))
+
+    lines = _header_lines('run-thesis-core-eval', config)
+    lines.append('Core scenarios: discharge_only 15, both_side_throughput 25, and discharge_only 0.')
+    lines.append('Opportunity grid is compressed for fast thesis-stage comparison.')
+
+    if not issues:
+        try:
+            result = run_thesis_core_eval(config)
+        except Exception as exc:
+            issues.append(str(exc))
+            lines.append(f'Run-thesis-core-eval failed: {exc}')
+            lines.append('Next step: run train-forecast first or inspect the forecast artifacts.')
+            return lines, issues
+
+        lines.append(f'Core eval summary table: {result.summary_table_path}')
+        lines.append(f'Core eval summary json: {result.summary_json_path}')
+        lines.append(f'Core eval note: {result.note_path}')
+        lines.append(f'Scenarios run: {result.scenario_count}')
+    lines.append('Next step: use the lightweight result to decide whether the thesis base case is strong enough before attempting a full backtest rerun.')
+    return lines, issues
+
+
+def _handle_run_thesis_gap_diagnosis(config):
+    issues = validate_config_paths(config)
+    issues.extend(validate_battery_spec(config.battery))
+    issues.extend(validate_backtest_spec(config))
+
+    lines = _header_lines('run-thesis-gap-diagnosis', config)
+    lines.append('Gap scenarios: thesis base case versus no-degradation upper bound.')
+    lines.append('Opportunity grid is compressed for fast thesis-stage diagnosis.')
+
+    if not issues:
+        try:
+            result = run_thesis_gap_diagnosis(config)
+        except Exception as exc:
+            issues.append(str(exc))
+            lines.append(f'Run-thesis-gap-diagnosis failed: {exc}')
+            lines.append('Next step: run train-forecast first or inspect the forecast artifacts.')
+            return lines, issues
+
+        lines.append(f'Gap scenario summary table: {result.scenario_summary_table_path}')
+        lines.append(f'Gap comparison table: {result.gap_table_path}')
+        lines.append(f'Gap summary json: {result.summary_json_path}')
+        lines.append(f'Gap note: {result.note_path}')
+        lines.append(f'Scenarios run: {result.scenario_count}')
+    lines.append('Next step: use the split-level gap drivers to pick the first strategy change under the fixed base-case cost.')
     return lines, issues
 
 
@@ -327,11 +444,44 @@ def _handle_make_report_assets(config):
     return lines, issues
 
 
+def _handle_run_robustness(config):
+    issues = validate_config_paths(config)
+
+    lines = _header_lines('run-robustness', config)
+    lines.append(f'Base forecast dataset: {config.dataset.processed_dir / "features" / "forecast_dataset.csv"}')
+    lines.append('Robustness mode: expanding-window rolling re-train + deployable-only validation re-selection + unseen fold test evaluation')
+
+    if not issues:
+        try:
+            result = run_rolling_robustness(config)
+        except Exception as exc:
+            issues.append(str(exc))
+            lines.append(f'Run-robustness failed: {exc}')
+            lines.append('Next step: run build-features and run-backtest first, then rerun run-robustness.')
+            return lines, issues
+
+        lines.append(f'Robustness fold table: {result.fold_results_path}')
+        lines.append(f'Robustness summary: {result.summary_path}')
+        lines.append(f'Robustness note: {result.note_path}')
+        if result.significance_results_path is not None:
+            lines.append(f'Profit-delta significance table: {result.significance_results_path}')
+        if result.significance_summary_path is not None:
+            lines.append(f'Profit-delta significance summary: {result.significance_summary_path}')
+        if result.significance_note_path is not None:
+            lines.append(f'Profit-delta significance note: {result.significance_note_path}')
+        lines.append(f'Robustness folds run: {result.fold_count}')
+    lines.append('Next step: use the robustness table to judge whether deployable gains persist across unseen windows.')
+    return lines, issues
+
+
 def _header_lines(command_name, config) -> list[str]:
     split_text = ', '.join(f'{name} {window.start}..{window.end}' for name, window in config.split.items())
-    return [
+    lines = [
         f'Command: {command_name}',
         f'Project: {config.project_name}',
         f'Market: {config.market.zone}',
         f'Split: {split_text}',
     ]
+    if config.experiment_id is not None:
+        lines.append(f'Experiment: {config.experiment_id}')
+    return lines

@@ -1,0 +1,9 @@
+market,split,selected_strategy_id,benchmark_strategy_id,nonzero_day_count,top_1_day_profit_share,top_3_day_profit_share,top_5_day_profit_share,positive_profit_day_count,negative_profit_day_count
+DK_1,stress_test,spread_threshold,point_forecast,2,0.9208455778,1,1,2,0
+DK_1,stress_test,spread_threshold,spread_threshold,0,0,0,0,0,0
+DK_1,test,spread_threshold,point_forecast,4,0.7694174757,1,1,2,2
+DK_1,test,spread_threshold,spread_threshold,0,0,0,0,0,0
+DK_1,train,spread_threshold,point_forecast,59,0.1122760084,0.2797963608,0.3961647563,29,30
+DK_1,train,spread_threshold,spread_threshold,0,0,0,0,0,0
+DK_1,validation,spread_threshold,point_forecast,23,0.1833765911,0.4430785012,0.6769397344,10,13
+DK_1,validation,spread_threshold,spread_threshold,0,0,0,0,0,0

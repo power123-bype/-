@@ -58,6 +58,37 @@ class CLISmokeTests(unittest.TestCase):
             self.assertTrue((reports_dir / 'notes' / 'thesis_outline.md').exists())
             self.assertTrue((reports_dir / 'report_assets_summary.json').exists())
 
+    def test_experiment_id_namespaces_downstream_outputs_only(self) -> None:
+        with workspace_tempdir() as temp_root:
+            config_path = create_temp_project(temp_root)
+
+            for command in ('build-master-data', 'prepare-data', 'build-features', 'train-forecast'):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exit_code = main([command, '--config', str(config_path), '--experiment-id', 'daily-selector'])
+                self.assertEqual(exit_code, 0, msg=f'Command {command} failed: {stderr.getvalue()}')
+
+            downstream_commands = ('run-backtest', 'make-report-assets')
+            for command in downstream_commands:
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exit_code = main([command, '--config', str(config_path), '--experiment-id', 'daily-selector'])
+                self.assertEqual(exit_code, 0, msg=f'Command {command} failed: {stderr.getvalue()}')
+                self.assertIn('Experiment: daily-selector', stdout.getvalue())
+
+            processed_dir = temp_root / 'data' / 'processed'
+            reports_dir = temp_root / 'reports'
+            self.assertTrue((processed_dir / 'forecast' / 'train_forecast_summary.json').exists())
+            self.assertTrue((processed_dir / 'features' / 'forecast_dataset.csv').exists())
+            self.assertTrue((processed_dir / 'experiments' / 'daily-selector' / 'backtest' / 'strategy_summary.csv').exists())
+            self.assertTrue((reports_dir / 'experiments' / 'daily-selector' / 'tables' / 'strategy_backtest_summary.csv').exists())
+            self.assertTrue((reports_dir / 'experiments' / 'daily-selector' / 'notes' / 'thesis_outline.md').exists())
+            self.assertTrue((reports_dir / 'experiments' / 'daily-selector' / 'report_assets_summary.json').exists())
+            self.assertFalse((processed_dir / 'backtest' / 'strategy_summary.csv').exists())
+            self.assertFalse((reports_dir / 'tables' / 'strategy_backtest_summary.csv').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

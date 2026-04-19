@@ -1,0 +1,17 @@
+market,split,selected_strategy_id,benchmark_strategy_id,regime_bucket,day_count,nonzero_day_count,mean_daily_delta,total_profit_delta,positive_days,negative_days
+DK_1,stress_test,spread_threshold,point_forecast,negative_price_heavy,92,0,0,0,0,0
+DK_1,stress_test,spread_threshold,point_forecast,uncertain_stress,85,2,0.1861588235,15.8235,2,0
+DK_1,stress_test,spread_threshold,spread_threshold,negative_price_heavy,92,0,0,0,0,0
+DK_1,stress_test,spread_threshold,spread_threshold,uncertain_stress,85,0,0,0,0,0
+DK_1,test,spread_threshold,point_forecast,negative_price_heavy,152,0,0,0,0,0
+DK_1,test,spread_threshold,point_forecast,uncertain_stress,30,4,-0.5922,-17.766,2,2
+DK_1,test,spread_threshold,spread_threshold,negative_price_heavy,152,0,0,0,0,0
+DK_1,test,spread_threshold,spread_threshold,uncertain_stress,30,0,0,0,0,0
+DK_1,train,spread_threshold,point_forecast,negative_price_heavy,1202,37,-0.1078161398,-129.595,18,19
+DK_1,train,spread_threshold,point_forecast,uncertain_stress,166,22,0.2512259036,41.7035,11,11
+DK_1,train,spread_threshold,spread_threshold,negative_price_heavy,1202,0,0,0,0,0
+DK_1,train,spread_threshold,spread_threshold,uncertain_stress,166,0,0,0,0,0
+DK_1,validation,spread_threshold,point_forecast,negative_price_heavy,121,17,-0.2628140496,-31.8005,7,10
+DK_1,validation,spread_threshold,point_forecast,uncertain_stress,58,6,-0.08353448276,-4.845,3,3
+DK_1,validation,spread_threshold,spread_threshold,negative_price_heavy,121,0,0,0,0,0
+DK_1,validation,spread_threshold,spread_threshold,uncertain_stress,58,0,0,0,0,0

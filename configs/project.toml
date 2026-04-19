@@ -77,9 +77,33 @@ model_ids = ["naive_24h", "naive_168h", "linear_baseline", "lightgbm_point", "li
 point_model = "lightgbm_point"
 quantile_model = "lightgbm_quantile"
 quantiles = [0.1, 0.5, 0.9]
+scenario_quantiles = [0.1, 0.3, 0.5, 0.7, 0.9]
+conformal_interval_levels = [0.8, 0.9]
 calendar_features = ["hour_of_day", "day_of_week", "month_of_year", "is_weekend"]
-lag_hours = [24, 168]
-rolling_windows = [24, 168]
+lag_hours = [1, 2, 3, 6, 12, 24, 48, 72, 168]
+rolling_windows = [6, 12, 24, 48, 168]
+rolling_statistics = ["mean", "std", "min", "max"]
+ramp_hours = [1, 24]
+enable_cyclical_time_features = true
+negative_price_threshold_eur_per_mwh = 0.0
+low_price_threshold_eur_per_mwh = 5.0
+profitable_label_horizon_hours = 48
+profitable_label_margin_eur_per_mwh = 5.0
+profitable_side_threshold_objective = "f0_5"
+spike_window_hours = 720
+spike_tail_probability = 0.05
+ensemble_linear_weight = 0.4
+lgbm_num_boost_round = 1000
+lgbm_early_stopping_rounds = 50
+point_selection_metric = "net_profit_after_degradation"
+quantile_selection_metric = "net_profit_after_degradation"
+
+[forecast.lgbm_tuning_grid]
+num_leaves = [15, 31, 63]
+min_data_in_leaf = [20, 50]
+feature_fraction = [0.8, 1.0]
+lambda_l2 = [0.0, 1.0]
+learning_rate = [0.03, 0.05]
 
 [battery]
 energy_capacity_mwh = 1.0
@@ -90,11 +114,35 @@ initial_soc_mwh = 0.5
 terminal_soc_policy = "equal_to_initial"
 
 [backtest]
-strategy_ids = ["oracle", "point_forecast", "quantile_conservative"]
+strategy_ids = ["oracle", "point_forecast", "quantile_conservative", "spread_threshold", "spread_capture_dispatch", "cycle_spread_dispatch", "scenario_cvar_dispatch", "price_band_dispatch", "opportunity_gated_band_dispatch"]
+deployable_strategy_ids = ["quantile_conservative", "spread_threshold", "spread_capture_dispatch", "cycle_spread_dispatch", "scenario_cvar_dispatch", "price_band_dispatch", "opportunity_gated_band_dispatch"]
 default_risk_strategy = "quantile_conservative"
 risk_quantile = 0.1
-degradation_cost_eur_per_mwh = 25.0
+degradation_accounting_mode = "discharge_only"
+degradation_cost_source = "manual"
+degradation_cost_eur_per_mwh = 15.0
+degradation_capex_eur_per_kwh = 200.0
+degradation_cycle_life_efc = 4000.0
+degradation_eol_soh = 0.8
+degradation_replacement_fraction = 1.0
 output_dir = "data/processed/backtest"
+tuning_split = "validation"
+planning_horizon_hours = 48
+execution_horizon_hours = 24
+risk_multiplier_grid = [0.0, 0.1, 0.15, 0.2, 0.25, 0.3, 0.5, 0.75, 1.0]
+spread_threshold_grid_eur_per_mwh = [0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0]
+cvar_lambda_grid = [0.0, 0.25, 0.5, 1.0]
+price_band_margin_grid_eur_per_mwh = [0.0, 5.0, 10.0]
+opportunity_score_gate_grid = [0.4, 0.5, 0.6, 0.7]
+charge_opportunity_score_gate_grid = [0.4, 0.5, 0.6, 0.7]
+sell_opportunity_score_gate_grid = [0.4, 0.5, 0.6, 0.7]
+dispatch_power_scale_grid = [0.5, 0.75, 1.0]
+max_inventory_days_grid = [0, 2, 3]
+regime_min_validation_days = 20
+opportunity_soft_gate_delta = 0.15
+cycle_signal_bias_eur_per_mwh = 5.0
+adaptive_interval_width_quantile = 0.9
+strategy_selection_metric = "net_profit_after_degradation"
 
 [paths]
 figures_dir = "reports/figures"

@@ -40,6 +40,12 @@ tests/     基础测试
      - `DK_1_load_forecast_entsoe_transparency`
      - `DK_1_solar_generation_forecast_entsoe`
      - `DK_1_wind_generation_forecast_entsoe`
+   - 当前正式特征族还包括：
+     - 多阶价格 lag
+     - 多窗口 rolling mean/std/min/max
+     - 价格与外生 forecast ramp
+     - 前一日价格形状特征
+     - 周期编码特征
 
 5. `train-forecast`
    - 训练固定模型集合：
@@ -48,7 +54,14 @@ tests/     基础测试
      - `linear_baseline`
      - `lightgbm_point`
      - `lightgbm_quantile`
-   - 当前已接回真实 `LightGBM`；若依赖不可用，代码仍保留 fallback 后端兜底
+   - 当前已接回真实 `LightGBM`
+   - 当前会用 `validation` 做固定小网格选参与 early stopping
+   - 若依赖不可用，代码仍保留 fallback 后端兜底
+   - 当前额外输出交易相关预测指标：
+     - `daily_top3_hit_rate`
+     - `daily_bottom3_hit_rate`
+     - `daily_spread_mae`
+     - `daily_rank_corr_mean`
 
 6. `run-backtest`
    - 基于预测结果生成电池充放电决策
@@ -56,10 +69,38 @@ tests/     基础测试
      - `oracle`
      - `point_forecast`
      - `quantile_conservative`
-   - 当前已加入电池衰减成本：`25 EUR/MWh`
+     - `spread_threshold`
+   - 当前已加入可切换的电池衰减成本口径：
+     - 主情景：`discharge_only + 15 EUR/MWh`
+     - 保守情景：`both_side_throughput + 25 EUR/MWh`
+   - 当前会先用 `validation` 选择 deployable 策略参数，再固定到 `test / stress_test`
 
-7. `make-report-assets`
-   - 生成预测汇总表、回测汇总表、敏感性分析表与论文笔记
+7. `run-degradation-sensitivity`
+   - 运行 degradation 口径敏感性比较
+   - 固定输出：
+     - `reports/tables/degradation_sensitivity_summary.csv`
+     - `reports/notes/degradation_sensitivity_note.md`
+
+8. `run-thesis-core-eval`
+   - 运行 thesis 阶段轻量核心评估
+   - 固定比较：
+     - `discharge_only + 15 EUR/MWh`
+     - `both_side_throughput + 25 EUR/MWh`
+     - `discharge_only + 0 EUR/MWh`
+   - 固定输出：
+     - `reports/tables/thesis_core_eval_summary.csv`
+     - `reports/notes/thesis_core_eval_note.md`
+
+9. `run-thesis-gap-diagnosis`
+   - 诊断 `base_case -> upper_bound` 的剩余差距
+   - 固定输出：
+     - `reports/tables/thesis_gap_scenario_summary.csv`
+     - `reports/tables/thesis_gap_split_comparison.csv`
+     - `reports/notes/thesis_gap_diagnosis.md`
+
+10. `make-report-assets`
+   - 生成预测汇总表、回测汇总表、deployable 策略表、敏感性分析表与论文笔记
+   - 当前还会额外输出 `stress_test_diagnosis.md`，把 selected deployable 在压力测试下的脆弱性证据链单独收口
 
 ## 固定实验口径
 - 训练集：`2015-01-01` 到 `2018-12-31`
@@ -77,6 +118,9 @@ $env:ENTSOE_API_TOKEN="你的 token"
 .\.venv\Scripts\python.exe -m power_trading_research build-features --config configs/project.toml
 .\.venv\Scripts\python.exe -m power_trading_research train-forecast --config configs/project.toml
 .\.venv\Scripts\python.exe -m power_trading_research run-backtest --config configs/project.toml
+.\\.venv\Scripts\python.exe -m power_trading_research run-degradation-sensitivity --config configs/project.toml
+.\\.venv\Scripts\python.exe -m power_trading_research run-thesis-core-eval --config configs/project.toml
+.\\.venv\Scripts\python.exe -m power_trading_research run-thesis-gap-diagnosis --config configs/project.toml
 .\.venv\Scripts\python.exe -m power_trading_research make-report-assets --config configs/project.toml
 ```
 
@@ -89,10 +133,29 @@ python -m venv .venv
 ## 当前已实现的关键改动
 - 双源数据：同时保留 OPSD 基线版和 ENTSO-E 增强版，并按字段可用性合并为最终主数据集
 - 特征升级：将日前风光 forecast 正式纳入预测输入，不再只依赖负荷预测和历史价格
+- 特征升级 V2：加入多阶 lag、rolling min/max、ramp、前一日价格形状和周期编码
 - 评估升级：切分为验证集、常态测试集、压力测试集
 - 回测升级：加入电池衰减成本，避免虚高套利
-- 模型升级：`lightgbm_point` 与 `lightgbm_quantile` 已接入真实 LightGBM 后端
+- 回测升级：电池衰减成本已重构为可切换口径，默认主情景改为 `discharge_only + 15 EUR/MWh`
+- 模型升级：`lightgbm_point` 与 `lightgbm_quantile` 已接入真实 LightGBM 后端，并改为 validation 驱动的小网格选参
+- 策略升级：新增 `spread_threshold`，并将 deployable 策略选择固定为 validation 选参后再评估
+- 报告升级：预测汇总表和策略汇总表已加入交易相关指标与 deployable 策略对比
+- 报告升级：新增 `stress_test_diagnosis.md`，集中回答 edge 集中度、regime 失效位置、regime override 幅度和 degradation 作用
+- 研究升级：新增 `run-degradation-sensitivity`，用于比较 thesis base case、conservative case 和无衰减上界
+- 研究升级：新增 `run-thesis-core-eval`，用于在 full backtest 太慢时快速确认 thesis 主情景是否值得保留
+- 研究升级：新增 `run-thesis-gap-diagnosis`，用于定位 `base_case -> upper_bound` 的主要机会损失来源
 - 常识修正：统一使用 `DK_1 = 丹麦西部` 的市场表述
+
+## 当前 thesis 结论
+- 2026-04-15 已跑通轻量 `run-thesis-core-eval`
+- 当前 thesis base case 为 `discharge_only + 15 EUR/MWh`
+- 当前 conservative case 为 `both_side_throughput + 25 EUR/MWh`
+- 轻量评估结果显示，base case 在 `validation / test / stress_test` 三段利润都显著高于 conservative case
+- 在细化 `spread_threshold` 低档位网格后，最新轻量结果为：
+  - validation `1403.8645`
+  - test `1374.478`
+  - stress_test `1153.872`
+- 当前 thesis 主线可先按 `discharge_only + 15 EUR/MWh` 继续推进；full backtest 仍建议后续补跑正式资产
 
 ## 测试
 当前基础测试覆盖：

@@ -33,6 +33,39 @@ def validate_forecast_spec(spec: ForecastSpec) -> list[str]:
         issues.append(f"Quantile model {spec.quantile_model} is not listed in model_ids.")
     if len(spec.model_ids) != len(set(spec.model_ids)):
         issues.append("Forecast model ids must be unique.")
+    if spec.point_selection_metric not in {"mae", "net_profit_after_degradation"}:
+        issues.append(f"Unsupported point selection metric: {spec.point_selection_metric}")
+    if spec.quantile_selection_metric not in {"pinball_loss", "net_profit_after_degradation"}:
+        issues.append(f"Unsupported quantile selection metric: {spec.quantile_selection_metric}")
+    if sorted(spec.scenario_quantiles) != list(spec.scenario_quantiles):
+        issues.append("scenario_quantiles must be sorted in ascending order.")
+    if 0.5 not in spec.scenario_quantiles:
+        issues.append("scenario_quantiles must include 0.5.")
+    if not spec.conformal_interval_levels:
+        issues.append("At least one conformal interval level is required.")
+    if spec.low_price_threshold_eur_per_mwh < spec.negative_price_threshold_eur_per_mwh:
+        issues.append("low_price_threshold_eur_per_mwh must be greater than or equal to negative_price_threshold_eur_per_mwh.")
+    if spec.profitable_label_horizon_hours <= 0:
+        issues.append("profitable_label_horizon_hours must be positive.")
+    if spec.profitable_label_margin_eur_per_mwh < 0:
+        issues.append("profitable_label_margin_eur_per_mwh must be non-negative.")
+    if spec.profitable_side_threshold_objective not in {"f0_5", "f1", "f2"}:
+        issues.append(f"Unsupported profitable_side_threshold_objective: {spec.profitable_side_threshold_objective}")
+    if not 0 < spec.spike_tail_probability < 0.5:
+        issues.append("spike_tail_probability must be within (0, 0.5).")
+    if spec.spike_window_hours <= 0:
+        issues.append("spike_window_hours must be positive.")
+    if not 0 <= spec.ensemble_linear_weight <= 1:
+        issues.append("ensemble_linear_weight must be within [0, 1].")
+    if not spec.rolling_statistics:
+        issues.append("At least one rolling statistic is required.")
+    unsupported_statistics = [name for name in spec.rolling_statistics if name not in {"mean", "std", "min", "max"}]
+    if unsupported_statistics:
+        issues.append(f"Unsupported rolling statistics: {unsupported_statistics}")
+    if spec.lgbm_num_boost_round <= 0:
+        issues.append("lgbm_num_boost_round must be positive.")
+    if spec.lgbm_early_stopping_rounds <= 0:
+        issues.append("lgbm_early_stopping_rounds must be positive.")
     return issues
 
 
