@@ -917,13 +917,89 @@ def _simulate_strategy_window(
             charge_gate=charge_gate_to_use,
             sell_gate=sell_gate_to_use,
             low_price_threshold=config.forecast.low_price_threshold_eur_per_mwh,
+            required_cycle_margin=spread_threshold + margin_to_use,
             execution_horizon_hours=execution_horizon_hours,
         )
+        terminal_soc_values = _build_terminal_soc_values(
+            q70_prices=upper_mid_prices,
+            battery_spec=battery_spec,
+            degradation_cost=degradation_cost,
+            degradation_accounting_mode=degradation_accounting_mode,
+            spread_threshold=spread_threshold,
+            margin=margin_to_use,
+        )
+        spread_buy_prices = [point + spread_threshold / 2.0 for point in point_prices]
+        spread_sell_prices = [point - spread_threshold / 2.0 for point in point_prices]
+
+        def _run_opportunity_candidate(
+            candidate_buy_prices: list[float],
+            candidate_sell_prices: list[float],
+        ) -> tuple[list[dict[str, str]], float, bool, float]:
+            pressured_buy_prices, pressured_sell_prices, candidate_inventory_age_triggered = _apply_inventory_age_exit_pressure(
+                decision_buy_prices=candidate_buy_prices,
+                decision_sell_prices=candidate_sell_prices,
+                battery_spec=battery_spec,
+                initial_soc_mwh=initial_soc_mwh,
+                execution_horizon_hours=execution_horizon_hours,
+                degradation_cost=degradation_cost,
+                degradation_accounting_mode=degradation_accounting_mode,
+                spread_threshold=spread_threshold,
+                margin=margin_to_use,
+                bias_scale=config.forecast.low_price_threshold_eur_per_mwh,
+                inventory_episode_days=inventory_episode_days,
+                max_inventory_days=active_max_inventory_days,
+            )
+            candidate_rows, candidate_ending_soc = _optimize_dispatch_window(
+                rows=rows,
+                actual_prices=actual_prices,
+                decision_buy_prices=pressured_buy_prices,
+                decision_sell_prices=pressured_sell_prices,
+                battery_spec=battery_spec,
+                initial_soc_mwh=initial_soc_mwh,
+                execution_horizon_hours=execution_horizon_hours,
+                planning_horizon_hours=planning_horizon_hours,
+                strategy_id=strategy_id,
+                battery_label=battery_label,
+                risk_multiplier=risk_multiplier,
+                spread_threshold=spread_threshold,
+                cvar_lambda=cvar_lambda,
+                price_band_margin=price_band_margin,
+                opportunity_score_gate=opportunity_score_gate,
+                market_zone=market_zone,
+                degradation_cost=degradation_cost,
+                degradation_accounting_mode=degradation_accounting_mode,
+                parameter_name=parameter_name,
+                parameter_value=parameter_value,
+                adaptive_triggered=adaptive_triggered,
+                charge_opportunity_score_gate=charge_opportunity_score_gate,
+                sell_opportunity_score_gate=sell_opportunity_score_gate,
+                dispatch_power_scale=dispatch_power_scale,
+                active_charge_opportunity_score_gate=active_charge_opportunity_score_gate,
+                active_sell_opportunity_score_gate=active_sell_opportunity_score_gate,
+                active_dispatch_power_scale=active_dispatch_power_scale,
+                active_price_band_margin=active_price_band_margin,
+                max_inventory_days=max_inventory_days,
+                active_max_inventory_days=active_max_inventory_days,
+                inventory_episode_days=inventory_episode_days,
+                inventory_age_limit_triggered=candidate_inventory_age_triggered,
+                regime_parameter_source=regime_parameter_source,
+                regime_bucket=regime_bucket,
+                terminal_soc_values=terminal_soc_values,
+            )
+            return (
+                candidate_rows,
+                candidate_ending_soc,
+                candidate_inventory_age_triggered,
+                _score_dispatch_decision_value(candidate_rows),
+            )
+
         if opportunity_fallback_triggered:
-            decision_buy_prices = [point + spread_threshold / 2.0 for point in point_prices]
-            decision_sell_prices = [point - spread_threshold / 2.0 for point in point_prices]
+            dispatch_rows, ending_soc, inventory_age_limit_triggered, _ = _run_opportunity_candidate(
+                spread_buy_prices,
+                spread_sell_prices,
+            )
         else:
-            decision_buy_prices, decision_sell_prices = _build_opportunity_gated_band_decision_prices(
+            opportunity_buy_prices, opportunity_sell_prices = _build_opportunity_gated_band_decision_prices(
                 point_prices=point_prices,
                 q30_prices=q30_prices,
                 q50_prices=median_prices,
@@ -944,56 +1020,24 @@ def _simulate_strategy_window(
                 bias_scale=config.forecast.low_price_threshold_eur_per_mwh,
                 regime_bucket=regime_bucket,
             )
-        decision_buy_prices, decision_sell_prices, inventory_age_limit_triggered = _apply_inventory_age_exit_pressure(
-            decision_buy_prices=decision_buy_prices,
-            decision_sell_prices=decision_sell_prices,
-            battery_spec=battery_spec,
-            initial_soc_mwh=initial_soc_mwh,
-            execution_horizon_hours=execution_horizon_hours,
-            degradation_cost=degradation_cost,
-            degradation_accounting_mode=degradation_accounting_mode,
-            spread_threshold=spread_threshold,
-            margin=margin_to_use,
-            bias_scale=config.forecast.low_price_threshold_eur_per_mwh,
-            inventory_episode_days=inventory_episode_days,
-            max_inventory_days=active_max_inventory_days,
-        )
-        dispatch_rows, ending_soc = _optimize_dispatch_window(
-            rows=rows,
-            actual_prices=actual_prices,
-            decision_buy_prices=decision_buy_prices,
-            decision_sell_prices=decision_sell_prices,
-            battery_spec=battery_spec,
-            initial_soc_mwh=initial_soc_mwh,
-            execution_horizon_hours=execution_horizon_hours,
-            planning_horizon_hours=planning_horizon_hours,
-            strategy_id=strategy_id,
-            battery_label=battery_label,
-            risk_multiplier=risk_multiplier,
-            spread_threshold=spread_threshold,
-            cvar_lambda=cvar_lambda,
-            price_band_margin=price_band_margin,
-            opportunity_score_gate=opportunity_score_gate,
-            market_zone=market_zone,
-            degradation_cost=degradation_cost,
-            degradation_accounting_mode=degradation_accounting_mode,
-            parameter_name=parameter_name,
-            parameter_value=parameter_value,
-            adaptive_triggered=adaptive_triggered,
-            charge_opportunity_score_gate=charge_opportunity_score_gate,
-            sell_opportunity_score_gate=sell_opportunity_score_gate,
-            dispatch_power_scale=dispatch_power_scale,
-            active_charge_opportunity_score_gate=active_charge_opportunity_score_gate,
-            active_sell_opportunity_score_gate=active_sell_opportunity_score_gate,
-            active_dispatch_power_scale=active_dispatch_power_scale,
-            active_price_band_margin=active_price_band_margin,
-            max_inventory_days=max_inventory_days,
-            active_max_inventory_days=active_max_inventory_days,
-            inventory_episode_days=inventory_episode_days,
-            inventory_age_limit_triggered=inventory_age_limit_triggered,
-            regime_parameter_source=regime_parameter_source,
-            regime_bucket=regime_bucket,
-        )
+            spread_rows, spread_ending_soc, spread_inventory_age_triggered, spread_score = _run_opportunity_candidate(
+                spread_buy_prices,
+                spread_sell_prices,
+            )
+            opportunity_rows, opportunity_ending_soc, opportunity_inventory_age_triggered, opportunity_score = _run_opportunity_candidate(
+                opportunity_buy_prices,
+                opportunity_sell_prices,
+            )
+            chooser_margin = max(10.0 * (spread_threshold + margin_to_use), 30.0)
+            if opportunity_score > spread_score + chooser_margin:
+                dispatch_rows = opportunity_rows
+                ending_soc = opportunity_ending_soc
+                inventory_age_limit_triggered = opportunity_inventory_age_triggered
+            else:
+                dispatch_rows = spread_rows
+                ending_soc = spread_ending_soc
+                inventory_age_limit_triggered = spread_inventory_age_triggered
+                opportunity_fallback_triggered = True
     else:
         raise ValueError(f'Unsupported strategy id: {strategy_id}')
 
@@ -1152,6 +1196,7 @@ def _optimize_dispatch_window(
     inventory_age_limit_triggered: bool = False,
     regime_parameter_source: str = 'global',
     regime_bucket: str = 'normal',
+    terminal_soc_values: dict[float, float] | None = None,
 ) -> tuple[list[dict[str, str]], float]:
     horizon = len(rows)
     resolution = _infer_resolution(battery_spec)
@@ -1199,9 +1244,23 @@ def _optimize_dispatch_window(
                     dp[hour_index + 1][next_soc] = candidate_value
                     choice[hour_index][next_soc] = (soc, action)
 
-    final_soc = initial_soc
-    if math.isinf(dp[horizon][final_soc]):
-        raise ValueError('Unable to find a feasible dispatch that returns to the initial SOC.')
+    terminal_soc_values = terminal_soc_values or {}
+    if terminal_soc_values:
+        feasible_final_states = [
+            state
+            for state in states
+            if not math.isinf(dp[horizon][state])
+        ]
+        if not feasible_final_states:
+            raise ValueError('Unable to find a feasible dispatch under terminal SOC valuation.')
+        final_soc = max(
+            feasible_final_states,
+            key=lambda state: dp[horizon][state] + terminal_soc_values.get(state, 0.0),
+        )
+    else:
+        final_soc = initial_soc
+        if math.isinf(dp[horizon][final_soc]):
+            raise ValueError('Unable to find a feasible dispatch that returns to the initial SOC.')
 
     selected_actions: list[tuple[float, float, float]] = []
     current_soc = final_soc
@@ -2579,10 +2638,12 @@ def _should_fallback_to_spread_threshold(
     charge_gate: float,
     sell_gate: float,
     low_price_threshold: float,
+    required_cycle_margin: float,
     execution_horizon_hours: int,
 ) -> bool:
     if execution_horizon_hours <= 0:
         return False
+    sell_soft_gate = max(sell_gate - 0.15, 0.0)
     exec_point_prices = point_prices[:execution_horizon_hours]
     exec_q30_prices = q30_prices[:execution_horizon_hours]
     exec_charge_scores = charge_opportunity_scores[:execution_horizon_hours]
@@ -2591,20 +2652,72 @@ def _should_fallback_to_spread_threshold(
         return False
 
     predicted_low_price_hours = sum(1 for price in exec_q30_prices if price <= low_price_threshold)
-    charge_gate_hours = sum(
-        1
-        for charge_score, q30_price in zip(exec_charge_scores, exec_q30_prices, strict=False)
+    charge_candidate_indices = [
+        index
+        for index, (charge_score, q30_price) in enumerate(zip(exec_charge_scores, exec_q30_prices, strict=False))
         if charge_score >= charge_gate or q30_price <= low_price_threshold
-    )
-    sell_gate_hours = sum(1 for score in exec_sell_scores if score >= sell_gate)
-    point_range = max(exec_point_prices) - min(exec_point_prices)
+    ]
+    if not charge_candidate_indices:
+        return False
+
+    sell_candidate_indices = [
+        index
+        for index, sell_score in enumerate(exec_sell_scores)
+        if sell_score >= sell_gate
+    ]
+    support_sell_indices = [
+        index
+        for index, sell_score in enumerate(exec_sell_scores)
+        if sell_score >= sell_soft_gate
+    ]
+    charge_gate_hours = len(charge_candidate_indices)
+    sell_gate_hours = len(sell_candidate_indices)
+
+    supported_buy_hours = 0
+    supported_cycle_margins: list[float] = []
+    supported_exit_qualities: list[float] = []
+    for buy_index in charge_candidate_indices:
+        future_sell_indices = [sell_index for sell_index in support_sell_indices if sell_index > buy_index]
+        if not future_sell_indices:
+            continue
+        supported_buy_hours += 1
+        best_future_sell = max(
+            exec_point_prices[sell_index]
+            + required_cycle_margin * max(exec_sell_scores[sell_index] - sell_gate, 0.0)
+            for sell_index in future_sell_indices
+        )
+        supported_exit_qualities.append(max(exec_sell_scores[sell_index] for sell_index in future_sell_indices))
+        supported_cycle_margins.append(best_future_sell - exec_point_prices[buy_index])
+
+    first_charge_index = charge_candidate_indices[0]
+    future_sell_hours = sum(1 for sell_index in support_sell_indices if sell_index > first_charge_index)
+    future_sell_sufficiency = future_sell_hours >= 2 and supported_buy_hours >= 2
+    best_supported_cycle_margin = max(supported_cycle_margins, default=float('-inf'))
+    best_supported_exit_quality = max(supported_exit_qualities, default=0.0)
+    cycle_margin_sufficiency = best_supported_cycle_margin >= required_cycle_margin
+    future_exit_quality_sufficiency = best_supported_exit_quality >= max(sell_soft_gate, 0.25)
+    low_price_trap = predicted_low_price_hours >= 2 and charge_gate_hours >= 3
 
     return (
-        predicted_low_price_hours >= 2
-        and charge_gate_hours >= 3
-        and sell_gate_hours <= 1
-        and point_range < 40.0
+        low_price_trap
+        and (
+            sell_gate_hours <= 1
+            or not future_sell_sufficiency
+            or not cycle_margin_sufficiency
+            or not future_exit_quality_sufficiency
+        )
     )
+
+
+def _clamp01(value: float) -> float:
+    return min(max(value, 0.0), 1.0)
+
+
+def _top_fraction_mean(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    top_count = max(1, int(math.ceil(len(values) * fraction)))
+    return mean(sorted(values, reverse=True)[:top_count])
 
 
 def _build_strategy_signal_scores(
@@ -2860,6 +2973,151 @@ def _build_spread_capture_decision_prices(
     return decision_buy_prices, decision_sell_prices
 
 
+def _build_opportunity_cycle_metrics(
+    point_prices: list[float],
+    q30_prices: list[float],
+    q50_prices: list[float],
+    q70_prices: list[float],
+    charge_opportunity_scores: list[float],
+    sell_opportunity_scores: list[float],
+    sell_bias_scores: list[float],
+    low_price_threshold: float,
+    battery_spec: BatterySpec,
+    degradation_cost: float,
+    spread_threshold: float,
+    charge_gate: float,
+    sell_gate: float,
+    soft_gate_delta: float,
+    margin: float,
+    bias_scale: float,
+    degradation_accounting_mode: str = 'both_side_throughput',
+) -> dict[str, list[float]]:
+    horizon = len(point_prices)
+    effective_spread = spread_threshold + margin
+    charge_soft_gate = max(charge_gate - soft_gate_delta, 0.0)
+    sell_soft_gate = max(sell_gate - soft_gate_delta, 0.0)
+    price_scale = max(bias_scale + effective_spread, 1.0)
+    horizon_scale = max(horizon - 1, 1)
+
+    entry_cheapness: list[float] = []
+    exit_quality: list[float] = []
+    for index in range(horizon):
+        cheap_to_median = _clamp01((q50_prices[index] - point_prices[index]) / price_scale)
+        cheap_to_low_band = _clamp01((low_price_threshold + bias_scale - q30_prices[index]) / max(bias_scale, 1.0))
+        charge_signal = _clamp01(charge_opportunity_scores[index])
+        soft_entry_support = 1.0 if charge_signal >= charge_soft_gate or q50_prices[index] <= low_price_threshold + 0.5 * bias_scale else 0.0
+        entry_cheapness.append(
+            _clamp01(0.35 * charge_signal + 0.3 * cheap_to_median + 0.2 * cheap_to_low_band + 0.15 * soft_entry_support)
+        )
+
+        sell_signal = _clamp01(max(sell_opportunity_scores[index], sell_bias_scores[index]))
+        rich_to_median = _clamp01((point_prices[index] - q50_prices[index]) / price_scale)
+        high_band_support = _clamp01((q70_prices[index] - q50_prices[index]) / max(bias_scale, 1.0))
+        soft_exit_support = 1.0 if sell_signal >= sell_soft_gate else 0.0
+        exit_quality.append(
+            _clamp01(0.45 * sell_signal + 0.25 * rich_to_median + 0.15 * high_band_support + 0.15 * soft_exit_support)
+        )
+
+    best_future_cycle_margins: list[float] = []
+    future_exit_qualities: list[float] = []
+    tail_continuation_premiums: list[float] = []
+    sell_now_advantages: list[float] = []
+    for index in range(horizon):
+        best_margin = float('-inf')
+        best_exit_quality = 0.0
+        best_future_hold_value = float('-inf')
+        for future_index in range(index + 1, horizon):
+            future_signal = max(sell_opportunity_scores[future_index], sell_bias_scores[future_index])
+            if future_signal < sell_soft_gate and q70_prices[future_index] <= q50_prices[future_index]:
+                continue
+            future_exit_quality = exit_quality[future_index]
+            sell_anchor = max(point_prices[future_index], q50_prices[future_index]) + bias_scale * 0.35 * future_exit_quality
+            holding_penalty = effective_spread * 0.5 * (future_index - index) / horizon_scale
+            cycle_margin = _effective_cycle_margin(
+                point_prices[index],
+                sell_anchor,
+                battery_spec,
+                degradation_cost,
+                degradation_accounting_mode,
+            ) - effective_spread - holding_penalty
+            hold_value = sell_anchor - effective_spread * 0.4 * (future_index - index) / horizon_scale
+            if cycle_margin > best_margin:
+                best_margin = cycle_margin
+                best_exit_quality = future_exit_quality
+            best_future_hold_value = max(best_future_hold_value, hold_value)
+
+        remaining_q70 = q70_prices[index + 1:] if index + 1 < horizon else [q70_prices[index]]
+        remaining_q50 = q50_prices[index + 1:] if index + 1 < horizon else [q50_prices[index]]
+        tail_high_price = _top_fraction_mean(remaining_q70, 0.2)
+        tail_base_price = max(remaining_q50, default=q50_prices[index])
+        scarcity_ratio = 1.0 - min(len(remaining_q70) / max(horizon, 1), 1.0)
+        tail_continuation_premium = max(0.0, tail_high_price - tail_base_price - 0.5 * effective_spread) * (
+            0.25 + 0.5 * scarcity_ratio
+        )
+
+        current_sell_anchor = max(point_prices[index], q50_prices[index]) + bias_scale * 0.35 * exit_quality[index]
+        if best_future_hold_value == float('-inf'):
+            sell_now_advantage = 1.0 if max(sell_opportunity_scores[index], sell_bias_scores[index]) >= sell_soft_gate else 0.0
+        else:
+            sell_now_advantage = _clamp01(
+                (current_sell_anchor - best_future_hold_value + 0.5 * effective_spread) / price_scale
+            )
+
+        best_future_cycle_margins.append(best_margin)
+        future_exit_qualities.append(best_exit_quality)
+        tail_continuation_premiums.append(tail_continuation_premium)
+        sell_now_advantages.append(sell_now_advantage)
+
+    return {
+        'entry_cheapness': entry_cheapness,
+        'exit_quality': exit_quality,
+        'best_future_cycle_margins': best_future_cycle_margins,
+        'future_exit_qualities': future_exit_qualities,
+        'tail_continuation_premiums': tail_continuation_premiums,
+        'sell_now_advantages': sell_now_advantages,
+    }
+
+
+def _build_terminal_soc_values(
+    q70_prices: list[float],
+    battery_spec: BatterySpec,
+    degradation_cost: float,
+    spread_threshold: float,
+    margin: float,
+    degradation_accounting_mode: str = 'both_side_throughput',
+) -> dict[float, float]:
+    if not q70_prices:
+        return {}
+    resolution = _infer_resolution(battery_spec)
+    states = _build_state_grid(battery_spec.energy_capacity_mwh, resolution)
+    tail_window = q70_prices[-min(24, len(q70_prices)):]
+    terminal_sell_price = max(
+        _top_fraction_mean(tail_window, 0.5) - spread_threshold - margin,
+        min(tail_window),
+    )
+    values: dict[float, float] = {}
+    for soc in states:
+        deliverable_mwh = soc * battery_spec.discharge_efficiency
+        values[soc] = (
+            deliverable_mwh * terminal_sell_price
+            - degradation_penalty(0.0, deliverable_mwh, degradation_cost, degradation_accounting_mode)
+        )
+    return values
+
+
+def _score_dispatch_decision_value(dispatch_rows: list[dict[str, str]]) -> float:
+    score = 0.0
+    for row in dispatch_rows:
+        charge = float(row.get('charge', '0') or '0')
+        discharge = float(row.get('discharge', '0') or '0')
+        score += (
+            discharge * float(row.get('decision_sell_price', '0') or '0')
+            - charge * float(row.get('decision_buy_price', '0') or '0')
+            - float(row.get('hourly_degradation_cost', '0') or '0')
+        )
+    return score
+
+
 def _build_opportunity_gated_band_decision_prices(
     point_prices: list[float],
     q30_prices: list[float],
@@ -2884,9 +3142,30 @@ def _build_opportunity_gated_band_decision_prices(
     charge_soft_gate = max(charge_gate - soft_gate_delta, 0.0)
     sell_soft_gate = max(sell_gate - soft_gate_delta, 0.0)
     effective_spread = spread_threshold + margin
+    cycle_metrics = _build_opportunity_cycle_metrics(
+        point_prices=point_prices,
+        q30_prices=q30_prices,
+        q50_prices=q50_prices,
+        q70_prices=q70_prices,
+        charge_opportunity_scores=charge_opportunity_scores,
+        sell_opportunity_scores=sell_opportunity_scores,
+        sell_bias_scores=sell_bias_scores,
+        low_price_threshold=low_price_threshold,
+        battery_spec=battery_spec,
+        degradation_cost=degradation_cost,
+        spread_threshold=spread_threshold,
+        charge_gate=charge_gate,
+        sell_gate=sell_gate,
+        soft_gate_delta=soft_gate_delta,
+        margin=margin,
+        bias_scale=bias_scale,
+        degradation_accounting_mode=degradation_accounting_mode,
+    )
+    price_scale = max(bias_scale + effective_spread, 1.0)
     decision_buy_prices: list[float] = []
     decision_sell_prices: list[float] = []
     hard_charge_allowed_flags: list[bool] = []
+    soft_charge_indices: list[int] = []
     inventory_overhang_ratio = 0.0
     if battery_spec.energy_capacity_mwh > 0:
         inventory_overhang_ratio = max(
@@ -2894,38 +3173,78 @@ def _build_opportunity_gated_band_decision_prices(
             0.0,
         ) / battery_spec.energy_capacity_mwh
 
-    for point_price, q30_price, q50_price, charge_score in zip(
+    for index, (point_price, q30_price, q50_price, charge_score) in enumerate(zip(
         point_prices,
         q30_prices,
         q50_prices,
         charge_opportunity_scores,
         strict=False,
-    ):
+    )):
         hard_allowed = charge_score >= charge_gate or q30_price <= low_price_threshold
         soft_allowed = hard_allowed or charge_score >= charge_soft_gate or q50_price <= low_price_threshold + 0.5 * bias_scale
+        cycle_margin = cycle_metrics['best_future_cycle_margins'][index]
+        tail_premium = cycle_metrics['tail_continuation_premiums'][index]
+        future_exit_quality = cycle_metrics['future_exit_qualities'][index]
+        entry_cheapness = cycle_metrics['entry_cheapness'][index]
+        if cycle_margin == float('-inf'):
+            cycle_value_score = _clamp01(tail_premium / price_scale)
+        else:
+            cycle_value_score = _clamp01((cycle_margin + tail_premium) / price_scale)
+        charge_value_score = _clamp01(
+            0.4 * _clamp01(charge_score)
+            + 0.35 * entry_cheapness
+            + 0.15 * cycle_value_score
+            + 0.1 * future_exit_quality
+        )
         bias_multiplier = 1.0 if hard_allowed else 0.5 if soft_allowed else 0.0
-        decision_buy_prices.append(point_price + effective_spread / 2.0 - bias_scale * charge_score * bias_multiplier)
+        support_multiplier = 0.82 + 0.18 * max(future_exit_quality, cycle_value_score)
+        decision_buy_prices.append(
+            point_price + effective_spread / 2.0 - bias_scale * charge_value_score * bias_multiplier * support_multiplier
+        )
         hard_charge_allowed_flags.append(hard_allowed)
+        if not hard_allowed and soft_allowed:
+            soft_charge_indices.append(len(decision_buy_prices) - 1)
 
-    for point_price, sell_score, sell_bias_score in zip(
+    for index, (point_price, sell_score, sell_bias_score) in enumerate(zip(
         point_prices,
         sell_opportunity_scores,
         sell_bias_scores,
         strict=False,
-    ):
+    )):
         hard_allowed = sell_score >= sell_gate or sell_bias_score >= sell_gate
         soft_allowed = hard_allowed or sell_score >= sell_soft_gate or sell_bias_score >= sell_soft_gate
+        exit_quality = cycle_metrics['exit_quality'][index]
+        sell_now_advantage = cycle_metrics['sell_now_advantages'][index]
+        sell_value_score = _clamp01(
+            0.4 * _clamp01(max(sell_score, sell_bias_score))
+            + 0.25 * exit_quality
+            + 0.35 * sell_now_advantage
+        )
         bias_multiplier = 1.0 if hard_allowed else 0.5 if soft_allowed else 0.0
         inventory_exit_bonus = 0.0
         if inventory_overhang_ratio > 0:
             inventory_exit_bonus = bias_scale * inventory_overhang_ratio * (1.0 if soft_allowed else 0.5)
         decision_sell_prices.append(
-            point_price - effective_spread / 2.0 + bias_scale * sell_bias_score * bias_multiplier + inventory_exit_bonus
+            point_price - effective_spread / 2.0 + bias_scale * sell_value_score * bias_multiplier + inventory_exit_bonus
         )
+
+    buy_block_price = max(decision_sell_prices, default=1000.0) + degradation_cost + effective_spread + 1000.0
+    if soft_charge_indices:
+        future_soft_sell_support_flags = [False] * len(decision_buy_prices)
+        future_soft_sell_supported = False
+        for index in range(len(decision_buy_prices) - 1, -1, -1):
+            future_soft_sell_support_flags[index] = future_soft_sell_supported
+            sell_score = sell_opportunity_scores[index]
+            sell_bias_score = sell_bias_scores[index]
+            if sell_score >= sell_soft_gate or sell_bias_score >= sell_soft_gate:
+                future_soft_sell_supported = True
+        for index in soft_charge_indices:
+            if not future_soft_sell_support_flags[index]:
+                # Soft-only entry should not open inventory without downstream sell support.
+                decision_buy_prices[index] = buy_block_price
 
     partial_inventory_replenishment = 0.0 < initial_soc_mwh < battery_spec.initial_soc_mwh - 1e-9
     if partial_inventory_replenishment:
-        buy_block_price = max(decision_sell_prices, default=1000.0) + degradation_cost + effective_spread + 1000.0
         for index, hard_charge_allowed in enumerate(hard_charge_allowed_flags):
             if hard_charge_allowed:
                 continue
@@ -2938,24 +3257,6 @@ def _build_opportunity_gated_band_decision_prices(
                 )
             )
             if future_hard_sell_exists:
-                decision_buy_prices[index] = buy_block_price
-
-    if regime_bucket == 'uncertain_stress':
-        buy_block_price = max(decision_sell_prices, default=1000.0) + degradation_cost + effective_spread + 1000.0
-        required_cycle_margin = margin
-        for index in range(len(decision_buy_prices)):
-            future_sell_candidates = decision_sell_prices[index + 1:]
-            if not future_sell_candidates:
-                decision_buy_prices[index] = buy_block_price
-                continue
-            future_best_sell = max(future_sell_candidates)
-            if _effective_cycle_margin(
-                decision_buy_prices[index],
-                future_best_sell,
-                battery_spec,
-                degradation_cost,
-                degradation_accounting_mode,
-            ) <= required_cycle_margin:
                 decision_buy_prices[index] = buy_block_price
 
     return decision_buy_prices, decision_sell_prices

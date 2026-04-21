@@ -1,0 +1,4 @@
+market,selected_strategy_id,regime_bucket,regime_parameter_source,spread_threshold_eur_per_mwh,price_band_margin_eur_per_mwh,charge_opportunity_score_gate,sell_opportunity_score_gate,dispatch_power_scale,max_inventory_days,validation_day_count
+DK_1,opportunity_gated_band_dispatch,global,global,3,0,0.4,0.6,1,0,
+DK_1,opportunity_gated_band_dispatch,uncertain_stress,regime_specific,3,0,0.4,0.6,1,0,58
+DK_1,opportunity_gated_band_dispatch,negative_price_heavy,regime_specific,3,0,0.4,0.6,1,0,122

@@ -1,0 +1,17 @@
+market,split,selected_strategy_id,benchmark_strategy_id,regime_bucket,day_count,nonzero_day_count,mean_daily_delta,total_profit_delta,positive_days,negative_days
+DK_1,stress_test,opportunity_gated_band_dispatch,point_forecast,negative_price_heavy,92,48,-0.1205815217,-11.0935,25,23
+DK_1,stress_test,opportunity_gated_band_dispatch,point_forecast,uncertain_stress,85,56,0.5881647059,49.994,34,22
+DK_1,stress_test,opportunity_gated_band_dispatch,spread_threshold,negative_price_heavy,92,30,-0.1677717391,-15.435,11,19
+DK_1,stress_test,opportunity_gated_band_dispatch,spread_threshold,uncertain_stress,85,17,0.3687,31.3395,13,4
+DK_1,test,opportunity_gated_band_dispatch,point_forecast,negative_price_heavy,152,79,-0.02113157895,-3.212,36,43
+DK_1,test,opportunity_gated_band_dispatch,point_forecast,uncertain_stress,30,10,0.07468333333,2.2405,6,4
+DK_1,test,opportunity_gated_band_dispatch,spread_threshold,negative_price_heavy,152,14,-0.02467763158,-3.751,7,7
+DK_1,test,opportunity_gated_band_dispatch,spread_threshold,uncertain_stress,30,2,0.003633333333,0.109,1,1
+DK_1,train,opportunity_gated_band_dispatch,point_forecast,negative_price_heavy,1202,522,-0.03215557404,-38.651,266,256
+DK_1,train,opportunity_gated_band_dispatch,point_forecast,uncertain_stress,166,71,0.2121957831,35.2245,39,32
+DK_1,train,opportunity_gated_band_dispatch,spread_threshold,negative_price_heavy,1202,245,0.005638103161,6.777,120,125
+DK_1,train,opportunity_gated_band_dispatch,spread_threshold,uncertain_stress,166,26,0.2664066265,44.2235,15,11
+DK_1,validation,opportunity_gated_band_dispatch,point_forecast,negative_price_heavy,121,70,0.1711198347,20.7055,37,33
+DK_1,validation,opportunity_gated_band_dispatch,point_forecast,uncertain_stress,58,30,0.4659310345,27.024,17,13
+DK_1,validation,opportunity_gated_band_dispatch,spread_threshold,negative_price_heavy,121,16,0.09516528926,11.515,8,8
+DK_1,validation,opportunity_gated_band_dispatch,spread_threshold,uncertain_stress,58,2,0.002775862069,0.161,1,1

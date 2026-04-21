@@ -1,0 +1,15 @@
+market,split,strategy_id,parameter_name,parameter_value,price_band_margin_eur_per_mwh,opportunity_score_gate,charge_opportunity_score_gate,sell_opportunity_score_gate,dispatch_power_scale,max_inventory_days,regime_parameter_source,net_profit_after_degradation,charged_hours_actual_lt_0,charged_hours_actual_le_5,charged_energy_actual_lt_0_mwh,charged_energy_actual_le_5_mwh,missed_negative_price_hours,missed_low_price_hours,false_charge_hours_gt_10,negative_price_utilization,low_price_utilization,profit_per_low_price_charge_mwh
+DK_1,stress_test,cycle_spread_dispatch,spread_threshold_eur_per_mwh,2.5,0,0,0,0,1,0,global,982.248,37,142,12.1,46.95,67,378,156,0.3557692308,0.2730769231,20.92115016
+DK_1,stress_test,opportunity_gated_band_dispatch,charge_opportunity_score_gate,0.4,0,0.4,0.4,0.6,1,0,regime_specific,1171.332,30,106,10.95,36.75,74,414,86,0.2884615385,0.2038461538,31.87297959
+DK_1,stress_test,price_band_dispatch,price_band_margin_eur_per_mwh,0,0,0,0,0,1,0,global,898.117,41,144,13.8,47.95,63,376,232,0.3942307692,0.2769230769,18.73028154
+DK_1,stress_test,quantile_conservative,risk_multiplier,0.2,0,0,0,0,1,0,global,1173.1785,32,104,11.35,35.15,72,416,104,0.3076923077,0.2,33.37634424
+DK_1,stress_test,scenario_cvar_dispatch,cvar_lambda,0,0,0,0,0,1,0,global,855.2,32,103,10,32,72,417,127,0.3076923077,0.1980769231,26.725
+DK_1,stress_test,spread_capture_dispatch,spread_threshold_eur_per_mwh,0,0,0,0,0,1,0,global,952.846,44,165,14.35,53.8,60,355,179,0.4230769231,0.3173076923,17.71089219
+DK_1,stress_test,spread_threshold,spread_threshold_eur_per_mwh,3,0,0,0,0,1,0,global,1155.4275,29,103,10.8,36.2,75,417,86,0.2788461538,0.1980769231,31.91788674
+DK_1,test,cycle_spread_dispatch,spread_threshold_eur_per_mwh,2.5,0,0,0,0,1,0,global,1354.8925,22,36,6.95,11.85,15,31,348,0.5945945946,0.5373134328,114.3369198
+DK_1,test,opportunity_gated_band_dispatch,charge_opportunity_score_gate,0.4,0,0.4,0.4,0.6,1,0,regime_specific,1364.1045,18,31,6.5,11.15,19,36,290,0.4864864865,0.4626865672,122.3412108
+DK_1,test,price_band_dispatch,price_band_margin_eur_per_mwh,0,0,0,0,0,1,0,global,1220.723,22,35,6.9,11.75,15,32,421,0.5945945946,0.5223880597,103.8913191
+DK_1,test,quantile_conservative,risk_multiplier,0.2,0,0,0,0,1,0,global,1377.829,18,31,6.5,11.15,19,36,319,0.4864864865,0.4626865672,123.5721076
+DK_1,test,scenario_cvar_dispatch,cvar_lambda,0,0,0,0,0,1,0,global,993.8825,16,26,5.25,9.25,21,41,283,0.4324324324,0.3880597015,107.4467568
+DK_1,test,spread_capture_dispatch,spread_threshold_eur_per_mwh,0,0,0,0,0,1,0,global,1321.695,22,36,6.95,11.85,15,31,382,0.5945945946,0.5373134328,111.535443
+DK_1,test,spread_threshold,spread_threshold_eur_per_mwh,3,0,0,0,0,1,0,global,1367.7465,18,31,6.5,11.15,19,36,283,0.4864864865,0.4626865672,122.6678475

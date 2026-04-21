@@ -1,0 +1,9 @@
+market,split,selected_strategy_id,benchmark_strategy_id,nonzero_day_count,top_1_day_profit_share,top_3_day_profit_share,top_5_day_profit_share,positive_profit_day_count,negative_profit_day_count
+DK_1,stress_test,opportunity_gated_band_dispatch,point_forecast,104,0.101374632,0.2508013243,0.3741747045,59,45
+DK_1,stress_test,opportunity_gated_band_dispatch,spread_threshold,47,0.2412818361,0.5345207192,0.7134619824,24,23
+DK_1,test,opportunity_gated_band_dispatch,point_forecast,89,0.1020134347,0.267816781,0.3842698214,42,47
+DK_1,test,opportunity_gated_band_dispatch,spread_threshold,16,0.3070321152,0.7971223373,0.9212917725,8,8
+DK_1,train,opportunity_gated_band_dispatch,point_forecast,593,0.02407686507,0.06613979496,0.09658160092,305,288
+DK_1,train,opportunity_gated_band_dispatch,spread_threshold,271,0.03804480316,0.09802613305,0.1506388014,135,136
+DK_1,validation,opportunity_gated_band_dispatch,point_forecast,100,0.07349966654,0.2010082662,0.2927043297,54,46
+DK_1,validation,opportunity_gated_band_dispatch,spread_threshold,18,0.2506059038,0.647842575,0.956387143,9,9

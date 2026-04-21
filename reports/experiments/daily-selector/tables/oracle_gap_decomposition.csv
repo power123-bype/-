@@ -1,0 +1,3 @@
+market,split,oracle_profit,point_forecast_profit,deployable_profit,ranking_gap,risk_control_gap,degradation_drag,missed_low_price_hours,charged_hours_actual_le_5,low_price_gap_attribution,interval_width_regime,selected_deployable_strategy
+DK_1,test,1792.76,1365.076,1377.829,427.684,-12.753,1832.25,36,31,missed_low_price_windows,normal,quantile_conservative
+DK_1,stress_test,1653.03,1132.4315,1173.1785,520.5985,-40.747,1431,416,104,missed_low_price_windows,normal,quantile_conservative

@@ -239,6 +239,39 @@ class BacktestPipelineTests(unittest.TestCase):
 
         self.assertGreater(decision_sell_prices[0], 70.0)
 
+    def test_opportunity_gated_band_dispatch_blocks_soft_charge_without_future_sell_support(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+
+        decision_buy_prices, decision_sell_prices = backtest_pipeline._build_opportunity_gated_band_decision_prices(
+            point_prices=[10.0, 18.0, 16.0],
+            q30_prices=[6.0, 14.0, 13.0],
+            q50_prices=[7.0, 16.0, 14.0],
+            q70_prices=[18.0, 19.0, 18.0],
+            charge_opportunity_scores=[0.42, 0.0, 0.0],
+            sell_opportunity_scores=[0.0, 0.2, 0.1],
+            sell_bias_scores=[0.0, 0.2, 0.1],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            initial_soc_mwh=0.5,
+            degradation_cost=25.0,
+            spread_threshold=5.0,
+            charge_gate=0.5,
+            sell_gate=0.5,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+
+        self.assertGreater(decision_buy_prices[0], 1000.0)
+        self.assertLess(decision_sell_prices[1], 20.0)
+
     def test_spread_capture_dispatch_biases_buy_side_more_than_sell_side(self) -> None:
         battery_spec = BatterySpec(
             energy_capacity_mwh=1.0,
@@ -266,7 +299,7 @@ class BacktestPipelineTests(unittest.TestCase):
         self.assertGreater(decision_sell_prices[2], 52.5)
         self.assertLess(decision_sell_prices[2], 56.0)
 
-    def test_opportunity_gated_band_blocks_charge_without_future_exit_margin(self) -> None:
+    def test_opportunity_gated_band_keeps_cycle_filter_as_price_modifier(self) -> None:
         battery_spec = BatterySpec(
             energy_capacity_mwh=1.0,
             power_capacity_mw=0.5,
@@ -297,8 +330,8 @@ class BacktestPipelineTests(unittest.TestCase):
             regime_bucket="uncertain_stress",
         )
 
-        self.assertGreater(decision_buy_prices[0], 1000.0)
-        self.assertGreater(decision_buy_prices[1], 1000.0)
+        self.assertLess(decision_buy_prices[0], 1000.0)
+        self.assertLess(decision_buy_prices[1], 1000.0)
 
     def test_opportunity_gated_band_keeps_global_behavior_outside_uncertain_stress(self) -> None:
         battery_spec = BatterySpec(
@@ -475,6 +508,191 @@ class BacktestPipelineTests(unittest.TestCase):
         self.assertGreater(signal_scores["discharge_gate_scores"][0], 0.9)
         self.assertGreater(signal_scores["discharge_bias_scores"][0], 0.9)
 
+    def test_cycle_aware_opportunity_does_not_hard_block_low_price_cycle_candidates(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+
+        decision_buy_prices, _ = backtest_pipeline._build_opportunity_gated_band_decision_prices(
+            point_prices=[4.0, 7.0, 8.0, 9.0],
+            q30_prices=[1.0, 5.0, 6.0, 7.0],
+            q50_prices=[3.0, 6.5, 7.5, 8.5],
+            q70_prices=[5.0, 7.5, 8.5, 9.5],
+            charge_opportunity_scores=[0.9, 0.1, 0.0, 0.0],
+            sell_opportunity_scores=[0.0, 0.1, 0.1, 0.05],
+            sell_bias_scores=[0.0, 0.1, 0.1, 0.05],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            initial_soc_mwh=0.5,
+            degradation_cost=25.0,
+            spread_threshold=5.0,
+            charge_gate=0.6,
+            sell_gate=0.6,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+
+        self.assertLess(decision_buy_prices[0], 1000.0)
+
+    def test_cycle_metrics_add_tail_continuation_premium_when_tail_highs_dominate(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+
+        flat_metrics = backtest_pipeline._build_opportunity_cycle_metrics(
+            point_prices=[20.0, 22.0, 24.0, 26.0, 27.0],
+            q30_prices=[18.0, 20.0, 22.0, 24.0, 25.0],
+            q50_prices=[20.0, 22.0, 24.0, 26.0, 27.0],
+            q70_prices=[21.0, 23.0, 25.0, 27.0, 28.0],
+            charge_opportunity_scores=[0.6, 0.4, 0.2, 0.1, 0.0],
+            sell_opportunity_scores=[0.0, 0.0, 0.2, 0.2, 0.2],
+            sell_bias_scores=[0.0, 0.0, 0.2, 0.2, 0.2],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            charge_gate=0.6,
+            sell_gate=0.6,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+        tail_metrics = backtest_pipeline._build_opportunity_cycle_metrics(
+            point_prices=[20.0, 22.0, 24.0, 26.0, 27.0],
+            q30_prices=[18.0, 20.0, 22.0, 24.0, 25.0],
+            q50_prices=[20.0, 22.0, 24.0, 26.0, 27.0],
+            q70_prices=[21.0, 23.0, 25.0, 38.0, 42.0],
+            charge_opportunity_scores=[0.6, 0.4, 0.2, 0.1, 0.0],
+            sell_opportunity_scores=[0.0, 0.0, 0.2, 0.2, 0.2],
+            sell_bias_scores=[0.0, 0.0, 0.2, 0.2, 0.2],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            charge_gate=0.6,
+            sell_gate=0.6,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+
+        self.assertGreater(tail_metrics["tail_continuation_premiums"][2], flat_metrics["tail_continuation_premiums"][2])
+        self.assertGreater(tail_metrics["tail_continuation_premiums"][3], 0.0)
+
+    def test_cycle_metrics_compare_sell_now_against_waiting_for_future_exit(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+
+        immediate_peak_metrics = backtest_pipeline._build_opportunity_cycle_metrics(
+            point_prices=[80.0, 50.0, 45.0],
+            q30_prices=[76.0, 46.0, 41.0],
+            q50_prices=[79.0, 49.0, 44.0],
+            q70_prices=[82.0, 52.0, 47.0],
+            charge_opportunity_scores=[0.0, 0.0, 0.0],
+            sell_opportunity_scores=[0.8, 0.1, 0.1],
+            sell_bias_scores=[0.8, 0.1, 0.1],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            charge_gate=0.6,
+            sell_gate=0.6,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+        delayed_peak_metrics = backtest_pipeline._build_opportunity_cycle_metrics(
+            point_prices=[45.0, 80.0, 82.0],
+            q30_prices=[41.0, 76.0, 78.0],
+            q50_prices=[44.0, 79.0, 81.0],
+            q70_prices=[47.0, 83.0, 85.0],
+            charge_opportunity_scores=[0.0, 0.0, 0.0],
+            sell_opportunity_scores=[0.8, 0.7, 0.8],
+            sell_bias_scores=[0.8, 0.7, 0.8],
+            low_price_threshold=5.0,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            charge_gate=0.6,
+            sell_gate=0.6,
+            soft_gate_delta=0.15,
+            margin=0.0,
+            bias_scale=5.0,
+        )
+
+        self.assertGreater(immediate_peak_metrics["sell_now_advantages"][0], 0.6)
+        self.assertLess(delayed_peak_metrics["sell_now_advantages"][0], immediate_peak_metrics["sell_now_advantages"][0])
+
+    def test_terminal_soc_value_allows_cycle_dispatch_to_carry_inventory(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+        rows = [
+            {
+                "dataset_split": "validation",
+                "date": "2020-01-01",
+                "hour": str(hour),
+                "utc_timestamp": f"2020-01-01T{hour:02d}:00:00Z",
+                "cet_cest_timestamp": f"2020-01-01T{hour + 1:02d}:00:00+01:00",
+            }
+            for hour in range(2)
+        ]
+        states = backtest_pipeline._build_state_grid(
+            battery_spec.energy_capacity_mwh,
+            backtest_pipeline._infer_resolution(battery_spec),
+        )
+        terminal_soc_values = {state: state * 100.0 for state in states}
+
+        dispatch_rows, ending_soc = backtest_pipeline._optimize_dispatch_window(
+            rows=rows,
+            actual_prices=[0.0, 0.0],
+            decision_buy_prices=[0.0, 0.0],
+            decision_sell_prices=[-100.0, -100.0],
+            battery_spec=battery_spec,
+            initial_soc_mwh=0.5,
+            execution_horizon_hours=1,
+            planning_horizon_hours=2,
+            strategy_id="opportunity_gated_band_dispatch",
+            battery_label="base",
+            risk_multiplier=1.0,
+            spread_threshold=0.0,
+            cvar_lambda=0.0,
+            price_band_margin=0.0,
+            opportunity_score_gate=0.0,
+            market_zone="DK_1",
+            degradation_cost=0.0,
+            degradation_accounting_mode="discharge_only",
+            parameter_name="charge_opportunity_score_gate",
+            parameter_value=0.0,
+            adaptive_triggered=False,
+            terminal_soc_values=terminal_soc_values,
+        )
+
+        self.assertGreater(float(dispatch_rows[0]["charge"]), 0.0)
+        self.assertGreater(ending_soc, battery_spec.initial_soc_mwh)
+
     def test_bottom3_rank_alone_does_not_unlock_charge_opportunity(self) -> None:
         signal_scores = backtest_pipeline._build_strategy_signal_scores(
             rows=[
@@ -508,6 +726,7 @@ class BacktestPipelineTests(unittest.TestCase):
             charge_gate=0.6,
             sell_gate=0.6,
             low_price_threshold=5.0,
+            required_cycle_margin=5.0,
             execution_horizon_hours=6,
         )
         not_triggered = backtest_pipeline._should_fallback_to_spread_threshold(
@@ -518,6 +737,34 @@ class BacktestPipelineTests(unittest.TestCase):
             charge_gate=0.6,
             sell_gate=0.6,
             low_price_threshold=5.0,
+            required_cycle_margin=5.0,
+            execution_horizon_hours=6,
+        )
+
+        self.assertTrue(triggered)
+        self.assertFalse(not_triggered)
+
+    def test_fallback_trigger_detects_thin_cycle_margin_even_with_sell_windows(self) -> None:
+        triggered = backtest_pipeline._should_fallback_to_spread_threshold(
+            point_prices=[21.0, 19.0, 18.0, 22.0, 23.0, 24.0],
+            q30_prices=[4.0, 3.0, 4.5, 19.0, 20.0, 21.0],
+            charge_opportunity_scores=[0.8, 0.75, 0.7, 0.0, 0.0, 0.0],
+            sell_opportunity_scores=[0.0, 0.0, 0.0, 0.65, 0.75, 0.8],
+            charge_gate=0.6,
+            sell_gate=0.6,
+            low_price_threshold=5.0,
+            required_cycle_margin=8.0,
+            execution_horizon_hours=6,
+        )
+        not_triggered = backtest_pipeline._should_fallback_to_spread_threshold(
+            point_prices=[21.0, 18.0, 16.0, 29.0, 34.0, 36.0],
+            q30_prices=[4.0, 3.0, 4.5, 20.0, 24.0, 26.0],
+            charge_opportunity_scores=[0.8, 0.75, 0.7, 0.0, 0.0, 0.0],
+            sell_opportunity_scores=[0.0, 0.0, 0.0, 0.65, 0.75, 0.8],
+            charge_gate=0.6,
+            sell_gate=0.6,
+            low_price_threshold=5.0,
+            required_cycle_margin=8.0,
             execution_horizon_hours=6,
         )
 
