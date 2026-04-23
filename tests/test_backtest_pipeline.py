@@ -16,6 +16,45 @@ from tests.helpers import create_temp_project, workspace_tempdir
 
 
 class BacktestPipelineTests(unittest.TestCase):
+    @staticmethod
+    def _state_value_rows(train_hours: int, validation_hours: int = 0, validation_actual: float = 999.0) -> list[dict[str, str]]:
+        rows: list[dict[str, str]] = []
+        total_hours = train_hours + validation_hours
+        for hour_index in range(total_hours):
+            split = "train" if hour_index < train_hours else "validation"
+            actual = 20.0 if split == "train" else validation_actual
+            date = f"2020-01-{hour_index // 24 + 1:02d}"
+            hour = hour_index % 24
+            rows.append(
+                {
+                    "dataset_split": split,
+                    "date": date,
+                    "hour": str(hour),
+                    "utc_timestamp": f"{date}T{hour:02d}:00:00Z",
+                    "cet_cest_timestamp": f"{date}T{hour + 1:02d}:00:00+01:00",
+                    "actual": str(actual),
+                    "point_prediction": str(actual),
+                    "prediction_q10": str(actual - 10.0),
+                    "prediction_q30": str(actual - 5.0),
+                    "prediction_q50": str(actual),
+                    "prediction_q70": str(actual + 5.0),
+                    "prediction_q90": str(actual + 10.0),
+                    "interval_lower_80": str(actual - 10.0),
+                    "interval_upper_80": str(actual + 10.0),
+                    "interval_lower_90": str(actual - 15.0),
+                    "interval_upper_90": str(actual + 15.0),
+                    "side_low_price_score": "0.0",
+                    "side_negative_price_score": "0.0",
+                    "side_profitable_cycle_score": "0.0",
+                    "side_profitable_sell_score": "0.0",
+                    "side_bottom3_score": "0.0",
+                    "side_top3_score": "0.0",
+                    "side_positive_spike_score": "0.0",
+                    "side_negative_spike_score": "0.0",
+                }
+            )
+        return rows
+
     def test_run_backtest_writes_dispatch_and_summary_artifacts(self) -> None:
         with workspace_tempdir() as temp_root:
             config_path = create_temp_project(temp_root)
@@ -692,6 +731,311 @@ class BacktestPipelineTests(unittest.TestCase):
 
         self.assertGreater(float(dispatch_rows[0]["charge"]), 0.0)
         self.assertGreater(ending_soc, battery_spec.initial_soc_mwh)
+
+    def test_terminal_soc_monotonicity_postprocess_corrects_non_monotone_curve(self) -> None:
+        corrected_values, correction_count = backtest_pipeline._enforce_terminal_value_monotonicity(
+            {0.0: 0.0, 0.5: 10.0, 1.0: 8.0}
+        )
+
+        self.assertEqual(corrected_values, {0.0: 0.0, 0.5: 10.0, 1.0: 10.0})
+        self.assertEqual(correction_count, 1)
+
+    def test_oracle_continuation_values_are_normalized_to_zero_soc_reference(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=1.0,
+            discharge_efficiency=1.0,
+            initial_soc_mwh=0.0,
+            terminal_soc_policy="equal_to_initial",
+        )
+
+        continuation_values = backtest_pipeline._compute_oracle_continuation_values(
+            actual_prices=[100.0, 100.0],
+            battery_spec=battery_spec,
+            degradation_cost=0.0,
+            degradation_accounting_mode="discharge_only",
+            reference_soc_mwh=0.0,
+        )
+
+        self.assertAlmostEqual(continuation_values[0.0], 0.0)
+        self.assertGreater(continuation_values[0.5], continuation_values[0.0])
+        self.assertGreater(continuation_values[1.0], continuation_values[0.5])
+
+    def test_marginal_soc_values_round_trip_to_terminal_curve(self) -> None:
+        terminal_curve = {0.0: 0.0, 0.5: 12.0, 1.0: 20.0}
+
+        marginal_values = backtest_pipeline._terminal_soc_values_to_marginals(terminal_curve)
+        rebuilt_curve = backtest_pipeline._marginal_values_to_terminal_soc_values(
+            marginal_values,
+            reference_soc_mwh=0.0,
+            reference_value=0.0,
+        )
+
+        self.assertEqual(marginal_values, {0.5: 12.0, 1.0: 8.0})
+        self.assertEqual(rebuilt_curve, terminal_curve)
+
+    def test_state_value_training_examples_skip_continuation_that_crosses_train_split(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=1.0,
+            discharge_efficiency=1.0,
+            initial_soc_mwh=0.0,
+            terminal_soc_policy="equal_to_initial",
+        )
+        rows = self._state_value_rows(train_hours=72, validation_hours=48, validation_actual=1000.0)
+
+        examples, diagnostics = backtest_pipeline._build_state_value_training_examples(
+            rows=rows,
+            battery_spec=battery_spec,
+            planning_horizon_hours=48,
+            continuation_horizon_hours=48,
+            degradation_cost=0.0,
+            degradation_accounting_mode="discharge_only",
+        )
+
+        self.assertEqual(examples, [])
+        self.assertGreaterEqual(diagnostics["skipped_cross_split"], 1)
+
+    def test_learned_terminal_resolver_falls_back_when_quality_gate_fails(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+        q70_prices = [10.0, 50.0, 80.0, 70.0]
+        expected_handcrafted = backtest_pipeline._build_terminal_soc_values(
+            q70_prices=q70_prices,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            margin=0.0,
+            degradation_accounting_mode="discharge_only",
+        )
+
+        resolved_values, diagnostics = backtest_pipeline._resolve_terminal_soc_values(
+            q70_prices=q70_prices,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            margin=0.0,
+            degradation_accounting_mode="discharge_only",
+            state_value_context={"quality_passed": False, "fallback_reason": "low_oof_correlation"},
+        )
+
+        self.assertEqual(resolved_values, expected_handcrafted)
+        self.assertEqual(diagnostics["source"], "handcrafted")
+        self.assertEqual(diagnostics["fallback_reason"], "low_oof_correlation")
+
+    def test_learned_terminal_curve_uses_existing_dp_to_carry_inventory(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+        rows = [
+            {
+                "dataset_split": "validation",
+                "date": "2020-01-01",
+                "hour": str(hour),
+                "utc_timestamp": f"2020-01-01T{hour:02d}:00:00Z",
+                "cet_cest_timestamp": f"2020-01-01T{hour + 1:02d}:00:00+01:00",
+            }
+            for hour in range(2)
+        ]
+        states = backtest_pipeline._build_state_grid(
+            battery_spec.energy_capacity_mwh,
+            backtest_pipeline._infer_resolution(battery_spec),
+        )
+        learned_terminal_curve = {state: state * 100.0 for state in states}
+        terminal_soc_values, diagnostics = backtest_pipeline._resolve_terminal_soc_values(
+            q70_prices=[0.0, 0.0],
+            battery_spec=battery_spec,
+            degradation_cost=0.0,
+            spread_threshold=0.0,
+            margin=0.0,
+            degradation_accounting_mode="discharge_only",
+            state_value_context={"quality_passed": True, "terminal_soc_values": learned_terminal_curve},
+        )
+
+        dispatch_rows, ending_soc = backtest_pipeline._optimize_dispatch_window(
+            rows=rows,
+            actual_prices=[0.0, 0.0],
+            decision_buy_prices=[0.0, 0.0],
+            decision_sell_prices=[-100.0, -100.0],
+            battery_spec=battery_spec,
+            initial_soc_mwh=0.5,
+            execution_horizon_hours=1,
+            planning_horizon_hours=2,
+            strategy_id="opportunity_gated_band_dispatch",
+            battery_label="base",
+            risk_multiplier=1.0,
+            spread_threshold=0.0,
+            cvar_lambda=0.0,
+            price_band_margin=0.0,
+            opportunity_score_gate=0.0,
+            market_zone="DK_1",
+            degradation_cost=0.0,
+            degradation_accounting_mode="discharge_only",
+            parameter_name="charge_opportunity_score_gate",
+            parameter_value=0.0,
+            adaptive_triggered=False,
+            terminal_soc_values=terminal_soc_values,
+        )
+
+        self.assertEqual(diagnostics["source"], "learned")
+        self.assertGreater(float(dispatch_rows[0]["charge"]), 0.0)
+        self.assertGreater(ending_soc, battery_spec.initial_soc_mwh)
+
+    def test_state_value_online_gate_failure_disables_learned_terminal_curve(self) -> None:
+        battery_spec = BatterySpec(
+            energy_capacity_mwh=1.0,
+            power_capacity_mw=0.5,
+            charge_efficiency=0.95,
+            discharge_efficiency=0.95,
+            initial_soc_mwh=0.5,
+            terminal_soc_policy="equal_to_initial",
+        )
+        q70_prices = [10.0, 50.0, 80.0, 70.0]
+        context = backtest_pipeline.StateValueContext(
+            enabled=True,
+            quality_passed=True,
+            source="handcrafted",
+            fallback_reason="online_gate_failed",
+            model=object(),
+            online_gate_passed=False,
+        )
+        expected_handcrafted = backtest_pipeline._build_terminal_soc_values(
+            q70_prices=q70_prices,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            margin=0.0,
+            degradation_accounting_mode="discharge_only",
+        )
+
+        resolved_values, diagnostics = backtest_pipeline._resolve_terminal_soc_values(
+            q70_prices=q70_prices,
+            battery_spec=battery_spec,
+            degradation_cost=15.0,
+            spread_threshold=5.0,
+            margin=0.0,
+            degradation_accounting_mode="discharge_only",
+            state_value_context=context,
+        )
+
+        self.assertEqual(resolved_values, expected_handcrafted)
+        self.assertEqual(diagnostics["source"], "handcrafted")
+        self.assertEqual(diagnostics["fallback_reason"], "online_gate_failed")
+
+    def test_forecast_dispatch_day_metrics_capture_rank_and_extreme_hits(self) -> None:
+        rows = []
+        for hour in range(24):
+            price = float(hour)
+            rows.append(
+                {
+                    "dataset_split": "validation",
+                    "date": "2020-01-01",
+                    "hour": str(hour),
+                    "utc_timestamp": f"2020-01-01T{hour:02d}:00:00Z",
+                    "cet_cest_timestamp": f"2020-01-01T{hour + 1:02d}:00:00+01:00",
+                    "actual": str(price),
+                    "point_prediction": str(price),
+                    "prediction_q30": str(price),
+                    "prediction_q70": str(price),
+                    "interval_lower_80": str(price - 1.0),
+                    "interval_upper_80": str(price + 1.0),
+                    "side_negative_price_score": "0.0",
+                    "side_low_price_score": "0.0",
+                    "side_profitable_cycle_score": "0.5",
+                    "side_profitable_sell_score": "0.5",
+                }
+            )
+
+        with workspace_tempdir() as temp_root:
+            metric_row = backtest_pipeline._build_daily_forecast_metric_row(
+                "validation",
+                "2020-01-01",
+                rows,
+                {
+                    "side_negative_price_score": 0.5,
+                    "side_low_price_score": 0.5,
+                },
+                load_project_config(create_temp_project(temp_root)),
+            )
+
+        self.assertEqual(metric_row["top1_hit"], "1")
+        self.assertEqual(metric_row["bottom1_hit"], "1")
+        self.assertAlmostEqual(float(metric_row["daily_rank_correlation"]), 1.0)
+        self.assertAlmostEqual(float(metric_row["spread_capture_ratio"]), 1.0)
+
+    def test_forecast_dispatch_bucket_audit_groups_without_public_schema(self) -> None:
+        bucket_rows = backtest_pipeline._build_forecast_dispatch_bucket_audit_rows(
+            [
+                {
+                    "split": "validation",
+                    "regime_bucket": "normal",
+                    "fallback_used": "1",
+                    "carry_used": "0",
+                    "missed_spread_opportunity": "1",
+                    "forecast_quality_bucket": "low",
+                    "daily_profit": "-1.0",
+                    "traded": "0",
+                    "throughput_mwh": "0",
+                    "daily_rank_correlation": "0.1",
+                    "spread_capture_ratio": "0.2",
+                    "interval_width_mean": "10",
+                    "average_hold_hours_proxy": "0",
+                    "profitable_cycle_score_mean": "0.2",
+                    "profitable_sell_score_mean": "0.3",
+                    "low_score_mean": "0.4",
+                    "negative_score_mean": "0.5",
+                }
+            ]
+        )
+
+        self.assertEqual(bucket_rows[0]["day_count"], "1")
+        self.assertEqual(bucket_rows[0]["forecast_quality_bucket"], "low")
+        self.assertIn("mean_daily_profit", bucket_rows[0])
+
+    def test_learned_vs_handcrafted_audit_skips_without_state_context(self) -> None:
+        with workspace_tempdir() as temp_root:
+            config = load_project_config(create_temp_project(temp_root), experiment_id="daily-selector")
+            rows = backtest_pipeline._build_forecast_dispatch_learned_vs_handcrafted_rows(
+                split_market={},
+                forecast_metrics={},
+                config=config,
+                regime_context=None,
+                state_value_context=None,
+                spread_selection={},
+                opportunity_selection={},
+                adaptive_interval_width_threshold=0.0,
+                side_signal_thresholds={},
+                degradation_cost=0.0,
+                degradation_accounting_mode="discharge_only",
+            )
+
+        self.assertEqual(rows[0]["status"], "skipped")
+        self.assertIn("quality", rows[0]["reason"])
+
+    def test_forecast_dispatch_audit_note_contains_required_sections(self) -> None:
+        note = backtest_pipeline._build_forecast_dispatch_audit_note(
+            day_rows=[],
+            bucket_rows=[],
+            learned_rows=[],
+            state_value_context=None,
+        )
+
+        self.assertIn("Forecast Pattern", note)
+        self.assertIn("Learned Terminal Failure", note)
+        self.assertIn("Next Recommendation", note)
 
     def test_bottom3_rank_alone_does_not_unlock_charge_opportunity(self) -> None:
         signal_scores = backtest_pipeline._build_strategy_signal_scores(

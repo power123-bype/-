@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import mean, pstdev
 
@@ -27,6 +27,16 @@ SUMMARY_FILE = 'backtest_summary.json'
 ACTION_RESOLUTION_MWH = 0.05
 BATTERY_SCALE_FACTORS = (0.5, 1.0, 2.0)
 SCENARIO_BEAM_WIDTH = 3
+STATE_VALUE_DIAGNOSTICS_FILE = 'state_value_diagnostics.json'
+FORECAST_DISPATCH_DAY_AUDIT_FILE = 'forecast_dispatch_day_audit.csv'
+FORECAST_DISPATCH_BUCKET_AUDIT_FILE = 'forecast_dispatch_bucket_audit.csv'
+FORECAST_DISPATCH_LEARNED_AUDIT_FILE = 'forecast_dispatch_learned_vs_handcrafted_audit.csv'
+FORECAST_DISPATCH_AUDIT_NOTE_FILE = 'forecast_dispatch_audit_note.md'
+STATE_VALUE_CONTINUATION_HOURS = 48
+STATE_VALUE_MIN_TRAIN_EXAMPLES = 200
+STATE_VALUE_MIN_HOLDOUT_EXAMPLES = 40
+STATE_VALUE_MIN_CORRELATION = 0.03
+STATE_VALUE_MIN_CURVE_SPREAD = 1e-6
 
 
 @dataclass(frozen=True)
@@ -43,6 +53,34 @@ class BacktestResult:
     skipped_days: int
 
 
+@dataclass
+class StateValueContext:
+    enabled: bool
+    quality_passed: bool
+    source: str
+    fallback_reason: str
+    feature_names: tuple[str, ...] = ()
+    model: object | None = None
+    low_price_threshold: float = 0.0
+    states: list[float] = field(default_factory=list)
+    train_example_count: int = 0
+    holdout_example_count: int = 0
+    holdout_correlation: float | None = None
+    target_std: float = 0.0
+    prediction_std: float = 0.0
+    online_gate_passed: bool | None = None
+    online_gate_split: str = ''
+    online_gate_handcrafted_profit: float | None = None
+    online_gate_learned_profit: float | None = None
+    online_gate_delta: float | None = None
+    monotonic_correction_count: int = 0
+    prediction_count: int = 0
+    learned_curve_count: int = 0
+    fallback_count: int = 0
+    curve_cache: dict[str, dict[float, float]] = field(default_factory=dict)
+    diagnostics: dict[str, object] = field(default_factory=dict)
+
+
 def run_backtest(config: ProjectConfig) -> BacktestResult:
     issues = validate_battery_spec(config.battery)
     if issues:
@@ -57,9 +95,24 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
 
     output_dir = config.backtest.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
+    state_value_context = _build_state_value_context(
+        split_market=split_market,
+        config=config,
+        degradation_cost=degradation_spec.resolved_cost_eur_per_mwh,
+        degradation_accounting_mode=degradation_spec.accounting_mode,
+    )
 
     quantile_selection = _select_quantile_parameter(split_market, config)
     spread_selection = _select_spread_threshold_parameter(split_market, config)
+    _apply_state_value_online_gate(
+        context=state_value_context,
+        split_market=split_market,
+        config=config,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        regime_context=regime_context,
+        base_spread_threshold=float(spread_selection['parameter_value']),
+    )
     spread_capture_selection = _select_spread_capture_parameter(split_market, config, side_signal_thresholds)
     cycle_spread_selection = _select_cycle_spread_parameter(split_market, config, side_signal_thresholds)
     cvar_selection = _select_cvar_parameter(split_market, config, adaptive_interval_width_threshold)
@@ -71,6 +124,7 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
         side_signal_thresholds,
         float(spread_selection['parameter_value']),
         float(spread_selection.get('profit_per_traded_mwh', '0') or '0'),
+        state_value_context=state_value_context,
     )
     opportunity_selection = _attach_regime_specific_opportunity_parameters(
         split_market=split_market,
@@ -81,6 +135,7 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
         baseline_profit_per_traded_mwh=float(spread_selection.get('profit_per_traded_mwh', '0') or '0'),
         global_selection=opportunity_selection,
         regime_context=regime_context,
+        state_value_context=state_value_context,
     )
     deployable_selection = _select_deployable_strategy(
         [
@@ -170,6 +225,7 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
                 side_signal_thresholds=side_signal_thresholds,
                 regime_context=regime_context,
                 regime_parameters=opportunity_selection.get('regime_parameters') if strategy_id == 'opportunity_gated_band_dispatch' else None,
+                state_value_context=state_value_context if strategy_id == 'opportunity_gated_band_dispatch' else None,
             )
             hourly_dispatch_rows.extend(simulation['hourly_rows'])
             daily_result_rows.extend(simulation['daily_rows'])
@@ -210,6 +266,7 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
     _write_csv(strategy_summary_path, _fieldnames(strategy_summary_rows), strategy_summary_rows)
     _write_csv(risk_sensitivity_path, _fieldnames(risk_sensitivity_rows), risk_sensitivity_rows)
     _write_csv(battery_sensitivity_path, _fieldnames(battery_sensitivity_rows), battery_sensitivity_rows)
+    _write_state_value_diagnostics(output_dir, state_value_context)
 
     summary_payload = {
         'market': config.market.zone,
@@ -277,6 +334,20 @@ def run_backtest(config: ProjectConfig) -> BacktestResult:
         'oracle_gap_decomposition': _build_oracle_gap_decomposition(strategy_summary_rows, config),
     }
     summary_path.write_text(json.dumps(summary_payload, indent=2, ensure_ascii=False), encoding='utf-8')
+    _write_forecast_dispatch_audit_sidecars(
+        split_market=split_market,
+        config=config,
+        daily_result_rows=daily_result_rows,
+        hourly_dispatch_rows=hourly_dispatch_rows,
+        regime_context=regime_context,
+        state_value_context=state_value_context,
+        spread_selection=spread_selection,
+        opportunity_selection=opportunity_selection,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        degradation_cost=degradation_spec.resolved_cost_eur_per_mwh,
+        degradation_accounting_mode=degradation_spec.accounting_mode,
+    )
 
     return BacktestResult(
         hourly_dispatch_path=hourly_dispatch_path,
@@ -401,6 +472,7 @@ def _simulate_strategy_split(
     max_inventory_days: int = 0,
     regime_context: dict[str, object] | None = None,
     regime_parameters: dict[str, dict[str, str]] | None = None,
+    state_value_context: StateValueContext | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     degradation_spec = resolve_degradation_spec(config.backtest, battery_spec)
     day_blocks = _build_day_blocks(split_rows)
@@ -467,6 +539,7 @@ def _simulate_strategy_split(
             regime_parameter_source=active_parameters['regime_parameter_source'],
             inventory_episode_days=inventory_episode_days,
             max_inventory_days=max_inventory_days,
+            state_value_context=state_value_context,
         )
         hourly_rows.extend(simulation['hourly_rows'])
         daily_rows.append(simulation['daily_row'])
@@ -558,6 +631,7 @@ def _simulate_strategy_window(
     regime_parameter_source: str = 'global',
     inventory_episode_days: int = 0,
     max_inventory_days: int = 0,
+    state_value_context: StateValueContext | None = None,
 ) -> dict[str, object]:
     degradation_spec = resolve_degradation_spec(config.backtest, battery_spec)
     thresholds = side_signal_thresholds or {}
@@ -920,13 +994,15 @@ def _simulate_strategy_window(
             required_cycle_margin=spread_threshold + margin_to_use,
             execution_horizon_hours=execution_horizon_hours,
         )
-        terminal_soc_values = _build_terminal_soc_values(
+        terminal_soc_values = _resolve_terminal_soc_values(
+            rows=rows,
             q70_prices=upper_mid_prices,
             battery_spec=battery_spec,
             degradation_cost=degradation_cost,
             degradation_accounting_mode=degradation_accounting_mode,
             spread_threshold=spread_threshold,
             margin=margin_to_use,
+            state_value_context=state_value_context,
         )
         spread_buy_prices = [point + spread_threshold / 2.0 for point in point_prices]
         spread_sell_prices = [point - spread_threshold / 2.0 for point in point_prices]
@@ -1778,6 +1854,7 @@ def _select_opportunity_gated_parameter(
     side_signal_thresholds: dict[str, float],
     base_spread_threshold: float,
     baseline_profit_per_traded_mwh: float,
+    state_value_context: StateValueContext | None = None,
 ) -> dict[str, str]:
     candidates: list[dict[str, str]] = []
     for charge_gate in config.backtest.charge_opportunity_score_gate_grid:
@@ -1804,6 +1881,7 @@ def _select_opportunity_gated_parameter(
                             parameter_value=charge_gate,
                             adaptive_interval_width_threshold=adaptive_interval_width_threshold,
                             side_signal_thresholds=side_signal_thresholds,
+                            state_value_context=state_value_context,
                         )
                         summary['spread_threshold_eur_per_mwh'] = _format_number(base_spread_threshold)
                         summary['price_band_margin_eur_per_mwh'] = _format_number(margin)
@@ -1829,6 +1907,7 @@ def _attach_regime_specific_opportunity_parameters(
     baseline_profit_per_traded_mwh: float,
     global_selection: dict[str, str],
     regime_context: dict[str, object] | None,
+    state_value_context: StateValueContext | None = None,
 ) -> dict[str, str]:
     selection = dict(global_selection)
     if selection.get('strategy_id') != 'opportunity_gated_band_dispatch':
@@ -1930,6 +2009,7 @@ def _attach_regime_specific_opportunity_parameters(
                                 }
                             },
                             date_filter=set(regime_dates),
+                            state_value_context=state_value_context,
                         )
                         summary['strategy_id'] = 'opportunity_gated_band_dispatch'
                         summary['parameter_name'] = 'charge_opportunity_score_gate'
@@ -1988,6 +2068,7 @@ def _attach_regime_specific_opportunity_parameters(
             side_signal_thresholds=side_signal_thresholds,
             regime_context=regime_context,
             regime_parameters=regime_parameters,
+            state_value_context=state_value_context,
         )
         selection.update(recomputed)
         selection['strategy_id'] = 'opportunity_gated_band_dispatch'
@@ -2031,6 +2112,7 @@ def _evaluate_strategy_parameter(
     regime_context: dict[str, object] | None = None,
     regime_parameters: dict[str, dict[str, str]] | None = None,
     date_filter: set[str] | None = None,
+    state_value_context: StateValueContext | None = None,
 ) -> dict[str, str]:
     charge_gate = opportunity_score_gate if charge_opportunity_score_gate is None else charge_opportunity_score_gate
     sell_gate = charge_gate if sell_opportunity_score_gate is None else sell_opportunity_score_gate
@@ -2058,6 +2140,7 @@ def _evaluate_strategy_parameter(
         max_inventory_days=max_inventory_days,
         regime_context=regime_context,
         regime_parameters=regime_parameters,
+        state_value_context=state_value_context,
     )
     daily_rows = simulation['daily_rows']
     if date_filter is not None:
@@ -3076,6 +3159,1327 @@ def _build_opportunity_cycle_metrics(
         'tail_continuation_premiums': tail_continuation_premiums,
         'sell_now_advantages': sell_now_advantages,
     }
+
+
+def _build_state_value_context(
+    split_market: dict[str, list[dict[str, str]]],
+    config: ProjectConfig,
+    degradation_cost: float,
+    degradation_accounting_mode: str,
+) -> StateValueContext | None:
+    if config.experiment_id != 'daily-selector':
+        return None
+    if 'opportunity_gated_band_dispatch' not in config.backtest.strategy_ids:
+        return None
+
+    examples = _build_state_value_training_examples(
+        split_market=split_market,
+        battery_spec=config.battery,
+        planning_horizon_hours=config.backtest.planning_horizon_hours,
+        execution_horizon_hours=config.backtest.execution_horizon_hours,
+        continuation_horizon_hours=STATE_VALUE_CONTINUATION_HOURS,
+        low_price_threshold=config.forecast.low_price_threshold_eur_per_mwh,
+        degradation_cost=degradation_cost,
+        degradation_accounting_mode=degradation_accounting_mode,
+    )
+    if len(examples) < STATE_VALUE_MIN_TRAIN_EXAMPLES:
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason='insufficient_training_examples',
+            train_example_count=len(examples),
+            diagnostics={'training_example_count': len(examples)},
+        )
+
+    context = _train_state_value_model(examples)
+    context.enabled = True
+    context.low_price_threshold = config.forecast.low_price_threshold_eur_per_mwh
+    context.diagnostics.update(
+        {
+            'training_example_count': len(examples),
+            'teacher_split': 'train',
+            'teacher_target': 'marginal_soc_continuation_value',
+            'continuation_horizon_hours': STATE_VALUE_CONTINUATION_HOURS,
+            'quality_passed': context.quality_passed,
+            'fallback_reason': context.fallback_reason,
+        }
+    )
+    return context
+
+
+def _apply_state_value_online_gate(
+    context: StateValueContext | None,
+    split_market: dict[str, list[dict[str, str]]],
+    config: ProjectConfig,
+    adaptive_interval_width_threshold: float,
+    side_signal_thresholds: dict[str, float],
+    regime_context: dict[str, object] | None,
+    base_spread_threshold: float,
+) -> None:
+    if context is None or not context.quality_passed:
+        return
+
+    fixed_charge_gate = 0.4
+    fixed_sell_gate = 0.6
+    fixed_margin = 0.0
+    fixed_dispatch_power_scale = 1.0
+    fixed_max_inventory_days = 0
+    split_name = config.backtest.tuning_split
+
+    handcrafted_summary = _evaluate_strategy_parameter(
+        split_market=split_market,
+        split_name=split_name,
+        strategy_id='opportunity_gated_band_dispatch',
+        battery_spec=config.battery,
+        config=config,
+        risk_multiplier=1.0,
+        spread_threshold=base_spread_threshold,
+        cvar_lambda=0.0,
+        price_band_margin=fixed_margin,
+        opportunity_score_gate=fixed_charge_gate,
+        charge_opportunity_score_gate=fixed_charge_gate,
+        sell_opportunity_score_gate=fixed_sell_gate,
+        dispatch_power_scale=fixed_dispatch_power_scale,
+        max_inventory_days=fixed_max_inventory_days,
+        parameter_name='charge_opportunity_score_gate',
+        parameter_value=fixed_charge_gate,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        regime_context=regime_context,
+        regime_parameters=None,
+        state_value_context=None,
+    )
+    learned_summary = _evaluate_strategy_parameter(
+        split_market=split_market,
+        split_name=split_name,
+        strategy_id='opportunity_gated_band_dispatch',
+        battery_spec=config.battery,
+        config=config,
+        risk_multiplier=1.0,
+        spread_threshold=base_spread_threshold,
+        cvar_lambda=0.0,
+        price_band_margin=fixed_margin,
+        opportunity_score_gate=fixed_charge_gate,
+        charge_opportunity_score_gate=fixed_charge_gate,
+        sell_opportunity_score_gate=fixed_sell_gate,
+        dispatch_power_scale=fixed_dispatch_power_scale,
+        max_inventory_days=fixed_max_inventory_days,
+        parameter_name='charge_opportunity_score_gate',
+        parameter_value=fixed_charge_gate,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        regime_context=regime_context,
+        regime_parameters=None,
+        state_value_context=context,
+    )
+
+    metric = config.backtest.strategy_selection_metric
+    handcrafted_profit = float(handcrafted_summary.get(metric, handcrafted_summary.get('total_profit', '0')) or '0')
+    learned_profit = float(learned_summary.get(metric, learned_summary.get('total_profit', '0')) or '0')
+    delta = learned_profit - handcrafted_profit
+    context.online_gate_split = split_name
+    context.online_gate_handcrafted_profit = handcrafted_profit
+    context.online_gate_learned_profit = learned_profit
+    context.online_gate_delta = delta
+    context.online_gate_passed = delta > 0.0
+    context.diagnostics['online_gate'] = {
+        'split': split_name,
+        'metric': metric,
+        'fixed_charge_opportunity_score_gate': fixed_charge_gate,
+        'fixed_sell_opportunity_score_gate': fixed_sell_gate,
+        'fixed_spread_threshold_eur_per_mwh': base_spread_threshold,
+        'handcrafted_terminal_profit': handcrafted_profit,
+        'learned_terminal_profit': learned_profit,
+        'delta': delta,
+        'passed': context.online_gate_passed,
+    }
+    if not context.online_gate_passed:
+        context.source = 'handcrafted'
+        context.fallback_reason = 'online_gate_failed'
+
+
+def _build_state_value_training_examples(
+    split_market: dict[str, list[dict[str, str]]] | None = None,
+    battery_spec: BatterySpec | None = None,
+    planning_horizon_hours: int = 48,
+    execution_horizon_hours: int = 24,
+    continuation_horizon_hours: int = STATE_VALUE_CONTINUATION_HOURS,
+    low_price_threshold: float = 0.0,
+    degradation_cost: float = 0.0,
+    degradation_accounting_mode: str = 'discharge_only',
+    rows: list[dict[str, str]] | None = None,
+) -> list[dict[str, object]] | tuple[list[dict[str, object]], dict[str, int]]:
+    if battery_spec is None:
+        raise ValueError('battery_spec is required for state-value training examples.')
+    return_diagnostics = rows is not None
+    source_rows = rows if rows is not None else (split_market or {}).get('train', [])
+    train_rows = [row for row in source_rows if row.get('dataset_split') == 'train']
+    diagnostics = {'skipped_cross_split': 0, 'skipped_incomplete_continuation': 0}
+    if not train_rows:
+        return ([], diagnostics) if return_diagnostics else []
+    if planning_horizon_hours % execution_horizon_hours != 0:
+        return ([], diagnostics) if return_diagnostics else []
+
+    day_blocks = _build_day_blocks(source_rows if rows is not None else train_rows)
+    planning_day_offset = planning_horizon_hours // execution_horizon_hours
+    examples: list[dict[str, object]] = []
+    resolution = _infer_resolution(battery_spec)
+    states = _build_state_grid(battery_spec.energy_capacity_mwh, resolution)
+
+    for day_index, (day_key, day_rows) in enumerate(day_blocks):
+        if len(day_rows) != execution_horizon_hours:
+            continue
+        planning_rows = _build_planning_rows(
+            day_blocks=day_blocks,
+            start_index=day_index,
+            planning_horizon_hours=planning_horizon_hours,
+            execution_horizon_hours=execution_horizon_hours,
+        )
+        continuation_rows = _build_planning_rows(
+            day_blocks=day_blocks,
+            start_index=day_index + planning_day_offset,
+            planning_horizon_hours=continuation_horizon_hours,
+            execution_horizon_hours=execution_horizon_hours,
+        )
+        if len(planning_rows) != planning_horizon_hours:
+            continue
+        if len(continuation_rows) != continuation_horizon_hours:
+            diagnostics['skipped_incomplete_continuation'] += 1
+            continue
+        if any(row.get('dataset_split') != 'train' for row in planning_rows + continuation_rows):
+            diagnostics['skipped_cross_split'] += 1
+            continue
+
+        oracle_values = _compute_oracle_continuation_values(
+            rows=continuation_rows,
+            battery_spec=battery_spec,
+            degradation_cost=degradation_cost,
+            degradation_accounting_mode=degradation_accounting_mode,
+        )
+        reference_value = oracle_values.get(0.0)
+        if reference_value is None:
+            continue
+        normalized_values = {
+            state: oracle_values.get(state, -math.inf) - reference_value
+            for state in states
+        }
+        for index in range(1, len(states)):
+            lower_soc = states[index - 1]
+            upper_soc = states[index]
+            lower_value = normalized_values.get(lower_soc, -math.inf)
+            upper_value = normalized_values.get(upper_soc, -math.inf)
+            if math.isinf(lower_value) or math.isinf(upper_value):
+                continue
+            features = _build_state_value_features(
+                rows=planning_rows,
+                soc_lower=lower_soc,
+                soc_upper=upper_soc,
+                low_price_threshold=low_price_threshold,
+            )
+            examples.append(
+                {
+                    'date': day_key,
+                    'features': features,
+                    'target': max(0.0, upper_value - lower_value),
+                }
+            )
+    return (examples, diagnostics) if return_diagnostics else examples
+
+
+def _build_state_value_features(
+    rows: list[dict[str, str]],
+    soc_lower: float,
+    soc_upper: float,
+    low_price_threshold: float,
+) -> list[float]:
+    point_prices = [float(row.get('point_prediction', '0') or '0') for row in rows]
+    q10_prices = [float(row.get('prediction_q10', '0') or '0') for row in rows]
+    q30_prices = [float(row.get('prediction_q30', '0') or '0') for row in rows]
+    q50_prices = [float(row.get('prediction_q50', '0') or '0') for row in rows]
+    q70_prices = [float(row.get('prediction_q70', '0') or '0') for row in rows]
+    q90_prices = [float(row.get('prediction_q90', '0') or '0') for row in rows]
+    interval_widths = [
+        float(row.get('interval_upper_80', '0') or '0') - float(row.get('interval_lower_80', '0') or '0')
+        for row in rows
+    ]
+    profitable_sell_scores = [float(row.get('side_profitable_sell_score', '0') or '0') for row in rows]
+    profitable_cycle_scores = [float(row.get('side_profitable_cycle_score', '0') or '0') for row in rows]
+    low_price_scores = [float(row.get('side_low_price_score', '0') or '0') for row in rows]
+    negative_price_scores = [float(row.get('side_negative_price_score', '0') or '0') for row in rows]
+    start_hour = int(rows[0].get('hour', '0') or '0') if rows else 0
+    start_month = 0
+    if rows and len(rows[0].get('date', '')) >= 7:
+        start_month = int(rows[0]['date'][5:7])
+
+    tail_q70 = q70_prices[-min(24, len(q70_prices)):]
+    tail_q90 = q90_prices[-min(24, len(q90_prices)):]
+    return [
+        soc_lower,
+        soc_upper,
+        (soc_lower + soc_upper) / 2.0,
+        float(start_hour),
+        float(start_month),
+        mean(point_prices) if point_prices else 0.0,
+        max(point_prices, default=0.0) - min(point_prices, default=0.0),
+        mean(q50_prices) if q50_prices else 0.0,
+        _top_fraction_mean(q70_prices, 0.2),
+        _top_fraction_mean(q90_prices, 0.2),
+        _top_fraction_mean(tail_q70, 0.2),
+        _top_fraction_mean(tail_q90, 0.2),
+        min(q30_prices, default=0.0),
+        sum(1.0 for price in q30_prices if price <= low_price_threshold),
+        sum(1.0 for price in q10_prices if price < 0.0),
+        mean(interval_widths) if interval_widths else 0.0,
+        max(interval_widths, default=0.0),
+        mean(profitable_sell_scores) if profitable_sell_scores else 0.0,
+        max(profitable_sell_scores, default=0.0),
+        mean(profitable_cycle_scores) if profitable_cycle_scores else 0.0,
+        max(profitable_cycle_scores, default=0.0),
+        mean(low_price_scores) if low_price_scores else 0.0,
+        max(low_price_scores, default=0.0),
+        mean(negative_price_scores) if negative_price_scores else 0.0,
+        max(negative_price_scores, default=0.0),
+    ]
+
+
+def _compute_oracle_continuation_values(
+    rows: list[dict[str, str]] | None = None,
+    battery_spec: BatterySpec | None = None,
+    degradation_cost: float = 0.0,
+    degradation_accounting_mode: str = 'discharge_only',
+    actual_prices: list[float] | None = None,
+    reference_soc_mwh: float | None = None,
+) -> dict[float, float]:
+    if battery_spec is None:
+        raise ValueError('battery_spec is required for oracle continuation values.')
+    if rows is None:
+        rows = [{'actual': str(price)} for price in (actual_prices or [])]
+    resolution = _infer_resolution(battery_spec)
+    states = _build_state_grid(battery_spec.energy_capacity_mwh, resolution)
+    state_set = set(states)
+    actions = _build_action_grid(battery_spec.power_capacity_mw, resolution)
+    value_next = {state: 0.0 for state in states}
+
+    for row in reversed(rows):
+        price = float(row.get('actual', '0') or '0')
+        value_current: dict[float, float] = {}
+        for soc in states:
+            best_value = -math.inf
+            for action in actions:
+                if action > 0:
+                    next_soc_raw = soc + action * battery_spec.charge_efficiency
+                    if next_soc_raw > battery_spec.energy_capacity_mwh + 1e-9:
+                        continue
+                elif action < 0:
+                    discharge = -action
+                    next_soc_raw = soc - discharge / battery_spec.discharge_efficiency
+                    if next_soc_raw < -1e-9:
+                        continue
+                else:
+                    next_soc_raw = soc
+                next_soc = _snap_state(next_soc_raw, states)
+                if next_soc not in state_set:
+                    continue
+                reward = degradation_reward(action, price, degradation_cost, degradation_accounting_mode)
+                best_value = max(best_value, reward + value_next[next_soc])
+            value_current[soc] = best_value
+        value_next = value_current
+    if reference_soc_mwh is not None:
+        reference_soc = _snap_state(reference_soc_mwh, states)
+        reference_value = value_next.get(reference_soc, 0.0)
+        return {state: value - reference_value for state, value in value_next.items()}
+    return value_next
+
+
+def _train_state_value_model(examples: list[dict[str, object]]) -> StateValueContext:
+    lgb = _load_state_value_lightgbm()
+    np = _load_state_value_numpy()
+    feature_names = tuple(f'f{index}' for index in range(len(examples[0]['features']))) if examples else ()
+    if lgb is None or np is None:
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason='lightgbm_unavailable' if lgb is None else 'numpy_unavailable',
+            feature_names=feature_names,
+            train_example_count=len(examples),
+        )
+
+    dates = sorted({str(example['date']) for example in examples})
+    if len(dates) < 5:
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason='insufficient_training_days',
+            feature_names=feature_names,
+            train_example_count=len(examples),
+        )
+    holdout_start = max(1, int(len(dates) * 0.8))
+    holdout_dates = set(dates[holdout_start:])
+    train_examples = [example for example in examples if str(example['date']) not in holdout_dates]
+    holdout_examples = [example for example in examples if str(example['date']) in holdout_dates]
+    if len(holdout_examples) < STATE_VALUE_MIN_HOLDOUT_EXAMPLES:
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason='insufficient_holdout_examples',
+            feature_names=feature_names,
+            train_example_count=len(train_examples),
+            holdout_example_count=len(holdout_examples),
+        )
+
+    x_train = np.asarray([example['features'] for example in train_examples], dtype=float)
+    y_train = np.asarray([float(example['target']) for example in train_examples], dtype=float)
+    x_holdout = np.asarray([example['features'] for example in holdout_examples], dtype=float)
+    y_holdout = [float(example['target']) for example in holdout_examples]
+    if _population_std(y_holdout) <= 1e-9:
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason='holdout_target_has_no_variance',
+            feature_names=feature_names,
+            train_example_count=len(train_examples),
+            holdout_example_count=len(holdout_examples),
+            target_std=_population_std(y_holdout),
+        )
+
+    try:
+        train_dataset = lgb.Dataset(x_train, label=y_train, feature_name=list(feature_names), free_raw_data=True)
+        model = lgb.train(
+            {
+                'objective': 'regression',
+                'metric': 'l2',
+                'learning_rate': 0.05,
+                'num_leaves': 15,
+                'min_data_in_leaf': 20,
+                'feature_fraction': 0.9,
+                'verbosity': -1,
+                'seed': 17,
+            },
+            train_dataset,
+            num_boost_round=80,
+        )
+        holdout_predictions = [float(value) for value in model.predict(x_holdout)]
+    except Exception as exc:  # pragma: no cover - exercised through fallback tests with monkeypatching.
+        return StateValueContext(
+            enabled=True,
+            quality_passed=False,
+            source='handcrafted',
+            fallback_reason=f'model_training_failed:{type(exc).__name__}',
+            feature_names=feature_names,
+            train_example_count=len(train_examples),
+            holdout_example_count=len(holdout_examples),
+        )
+
+    correlation = _safe_correlation(y_holdout, holdout_predictions)
+    prediction_std = _population_std(holdout_predictions)
+    target_std = _population_std(y_holdout)
+    quality_passed = (
+        correlation is not None
+        and correlation >= STATE_VALUE_MIN_CORRELATION
+        and prediction_std > 1e-9
+        and target_std > 1e-9
+    )
+    return StateValueContext(
+        enabled=True,
+        quality_passed=quality_passed,
+        source='learned_terminal_soc_value' if quality_passed else 'handcrafted',
+        fallback_reason='' if quality_passed else 'quality_gate_failed',
+        feature_names=feature_names,
+        model=model if quality_passed else None,
+        states=[],
+        train_example_count=len(train_examples),
+        holdout_example_count=len(holdout_examples),
+        holdout_correlation=correlation,
+        target_std=target_std,
+        prediction_std=prediction_std,
+        diagnostics={
+            'holdout_correlation': correlation,
+            'holdout_target_std': target_std,
+            'holdout_prediction_std': prediction_std,
+        },
+    )
+
+
+def _load_state_value_lightgbm() -> object | None:
+    try:
+        import lightgbm as lgb  # type: ignore
+    except Exception:
+        return None
+    return lgb
+
+
+def _load_state_value_numpy() -> object | None:
+    try:
+        import numpy as np  # type: ignore
+    except Exception:
+        return None
+    return np
+
+
+def _resolve_terminal_soc_values(
+    rows: list[dict[str, str]] | None = None,
+    q70_prices: list[float] | None = None,
+    battery_spec: BatterySpec | None = None,
+    degradation_cost: float = 0.0,
+    spread_threshold: float = 0.0,
+    margin: float = 0.0,
+    degradation_accounting_mode: str = 'both_side_throughput',
+    state_value_context: StateValueContext | dict[str, object] | None = None,
+) -> dict[float, float] | tuple[dict[float, float], dict[str, str]]:
+    if battery_spec is None:
+        raise ValueError('battery_spec is required for terminal SOC values.')
+    return_diagnostics = isinstance(state_value_context, dict) or rows is None
+    handcrafted = _build_terminal_soc_values(
+        q70_prices=q70_prices or [],
+        battery_spec=battery_spec,
+        degradation_cost=degradation_cost,
+        degradation_accounting_mode=degradation_accounting_mode,
+        spread_threshold=spread_threshold,
+        margin=margin,
+    )
+    if isinstance(state_value_context, dict):
+        if state_value_context.get('quality_passed') and isinstance(state_value_context.get('terminal_soc_values'), dict):
+            learned_values = {
+                float(state): float(value)
+                for state, value in state_value_context['terminal_soc_values'].items()
+            }
+            diagnostics = {'source': 'learned', 'fallback_reason': ''}
+            return (learned_values, diagnostics) if return_diagnostics else learned_values
+        diagnostics = {
+            'source': 'handcrafted',
+            'fallback_reason': str(state_value_context.get('fallback_reason', 'quality_gate_failed')),
+        }
+        return (handcrafted, diagnostics) if return_diagnostics else handcrafted
+
+    learned = _predict_learned_terminal_soc_values(
+        context=state_value_context,
+        rows=rows or [],
+        battery_spec=battery_spec,
+    )
+    if learned is None:
+        if state_value_context is not None:
+            state_value_context.fallback_count += 1
+        diagnostics = {
+            'source': 'handcrafted',
+            'fallback_reason': state_value_context.fallback_reason if state_value_context is not None else 'no_state_value_context',
+        }
+        return (handcrafted, diagnostics) if return_diagnostics else handcrafted
+    diagnostics = {'source': 'learned', 'fallback_reason': ''}
+    return (learned, diagnostics) if return_diagnostics else learned
+
+
+def _predict_learned_terminal_soc_values(
+    context: StateValueContext | None,
+    rows: list[dict[str, str]],
+    battery_spec: BatterySpec,
+) -> dict[float, float] | None:
+    if context is None or not context.quality_passed or context.model is None:
+        return None
+    if context.online_gate_passed is False:
+        return None
+    if not rows:
+        context.fallback_count += 1
+        return None
+    np = _load_state_value_numpy()
+    if np is None:
+        context.fallback_count += 1
+        return None
+
+    cache_key = rows[0].get('utc_timestamp', rows[0].get('cet_cest_timestamp', rows[0].get('date', '')))
+    if cache_key in context.curve_cache:
+        context.prediction_count += 1
+        context.learned_curve_count += 1
+        return context.curve_cache[cache_key]
+
+    resolution = _infer_resolution(battery_spec)
+    states = _build_state_grid(battery_spec.energy_capacity_mwh, resolution)
+    try:
+        features = [
+            _build_state_value_features(
+                rows=rows,
+                soc_lower=states[index - 1],
+                soc_upper=states[index],
+                low_price_threshold=context.low_price_threshold,
+            )
+            for index in range(1, len(states))
+        ]
+        predictions = [float(value) for value in context.model.predict(np.asarray(features, dtype=float))]
+    except Exception:
+        context.fallback_count += 1
+        return None
+    if any(math.isnan(value) or math.isinf(value) for value in predictions):
+        context.fallback_count += 1
+        return None
+
+    curve = _marginal_values_to_terminal_curve(states, predictions)
+    corrected_curve, correction_count = _enforce_terminal_value_monotonicity(curve)
+    context.monotonic_correction_count += correction_count
+    curve_spread = max(corrected_curve.values(), default=0.0) - min(corrected_curve.values(), default=0.0)
+    context.prediction_count += 1
+    if curve_spread < STATE_VALUE_MIN_CURVE_SPREAD:
+        context.fallback_count += 1
+        return None
+    context.learned_curve_count += 1
+    context.curve_cache[cache_key] = corrected_curve
+    return corrected_curve
+
+
+def _marginal_values_to_terminal_curve(states: list[float], marginal_values: list[float]) -> dict[float, float]:
+    if not states:
+        return {}
+    curve = {states[0]: 0.0}
+    running_value = 0.0
+    for state, marginal_value in zip(states[1:], marginal_values):
+        running_value += max(0.0, marginal_value)
+        curve[state] = running_value
+    return curve
+
+
+def _terminal_soc_values_to_marginals(values: dict[float, float]) -> dict[float, float]:
+    marginal_values: dict[float, float] = {}
+    previous_state: float | None = None
+    previous_value = 0.0
+    for state in sorted(values):
+        value = float(values[state])
+        if previous_state is not None:
+            marginal_values[state] = value - previous_value
+        previous_state = state
+        previous_value = value
+    return marginal_values
+
+
+def _marginal_values_to_terminal_soc_values(
+    marginal_values: dict[float, float],
+    reference_soc_mwh: float = 0.0,
+    reference_value: float = 0.0,
+) -> dict[float, float]:
+    curve = {reference_soc_mwh: reference_value}
+    running_value = reference_value
+    for state in sorted(marginal_values):
+        running_value += marginal_values[state]
+        curve[state] = running_value
+    return curve
+
+
+def _enforce_terminal_value_monotonicity(values: dict[float, float]) -> tuple[dict[float, float], int]:
+    corrected: dict[float, float] = {}
+    running_max = -math.inf
+    correction_count = 0
+    for state in sorted(values):
+        value = float(values[state])
+        if value < running_max:
+            corrected[state] = running_max
+            correction_count += 1
+        else:
+            corrected[state] = value
+            running_max = value
+    return corrected, correction_count
+
+
+def _write_state_value_diagnostics(output_dir: Path, context: StateValueContext | None) -> None:
+    if context is None or not context.enabled:
+        return
+    payload = {
+        'enabled': context.enabled,
+        'source': context.source,
+        'quality_passed': context.quality_passed,
+        'fallback_reason': context.fallback_reason,
+        'training_example_count': context.train_example_count,
+        'holdout_example_count': context.holdout_example_count,
+        'holdout_correlation': context.holdout_correlation,
+        'target_std': context.target_std,
+        'prediction_std': context.prediction_std,
+        'online_gate_passed': context.online_gate_passed,
+        'online_gate_split': context.online_gate_split,
+        'online_gate_handcrafted_profit': context.online_gate_handcrafted_profit,
+        'online_gate_learned_profit': context.online_gate_learned_profit,
+        'online_gate_delta': context.online_gate_delta,
+        'prediction_count': context.prediction_count,
+        'learned_curve_count': context.learned_curve_count,
+        'fallback_count': context.fallback_count,
+        'monotonic_correction_count': context.monotonic_correction_count,
+        'diagnostics': context.diagnostics,
+    }
+    (output_dir / STATE_VALUE_DIAGNOSTICS_FILE).write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False),
+        encoding='utf-8',
+    )
+
+
+def _write_forecast_dispatch_audit_sidecars(
+    split_market: dict[str, list[dict[str, str]]],
+    config: ProjectConfig,
+    daily_result_rows: list[dict[str, str]],
+    hourly_dispatch_rows: list[dict[str, str]],
+    regime_context: dict[str, object] | None,
+    state_value_context: StateValueContext | None,
+    spread_selection: dict[str, str],
+    opportunity_selection: dict[str, str],
+    adaptive_interval_width_threshold: float,
+    side_signal_thresholds: dict[str, float],
+    degradation_cost: float,
+    degradation_accounting_mode: str,
+) -> None:
+    if config.experiment_id != 'daily-selector':
+        return
+
+    output_dir = config.backtest.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    config.paths.notes_dir.mkdir(parents=True, exist_ok=True)
+    forecast_metrics = _build_daily_forecast_metrics(split_market, side_signal_thresholds, config)
+    day_rows = _build_forecast_dispatch_day_audit_rows(
+        forecast_metrics=forecast_metrics,
+        daily_result_rows=daily_result_rows,
+        hourly_dispatch_rows=hourly_dispatch_rows,
+        regime_context=regime_context,
+        config=config,
+    )
+    bucket_rows = _build_forecast_dispatch_bucket_audit_rows(day_rows)
+    learned_rows = _build_forecast_dispatch_learned_vs_handcrafted_rows(
+        split_market=split_market,
+        forecast_metrics=forecast_metrics,
+        config=config,
+        regime_context=regime_context,
+        state_value_context=state_value_context,
+        spread_selection=spread_selection,
+        opportunity_selection=opportunity_selection,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        degradation_cost=degradation_cost,
+        degradation_accounting_mode=degradation_accounting_mode,
+    )
+    note = _build_forecast_dispatch_audit_note(day_rows, bucket_rows, learned_rows, state_value_context)
+
+    _write_csv(output_dir / FORECAST_DISPATCH_DAY_AUDIT_FILE, _fieldnames(day_rows), day_rows)
+    _write_csv(output_dir / FORECAST_DISPATCH_BUCKET_AUDIT_FILE, _fieldnames(bucket_rows), bucket_rows)
+    _write_csv(output_dir / FORECAST_DISPATCH_LEARNED_AUDIT_FILE, _fieldnames(learned_rows), learned_rows)
+    (config.paths.notes_dir / FORECAST_DISPATCH_AUDIT_NOTE_FILE).write_text(note, encoding='utf-8')
+
+
+def _build_daily_forecast_metrics(
+    split_market: dict[str, list[dict[str, str]]],
+    side_signal_thresholds: dict[str, float],
+    config: ProjectConfig,
+) -> dict[tuple[str, str], dict[str, str]]:
+    metrics: dict[tuple[str, str], dict[str, str]] = {}
+    for split_name, split_rows in split_market.items():
+        grouped: dict[str, list[dict[str, str]]] = {}
+        for row in split_rows:
+            grouped.setdefault(row['date'], []).append(row)
+        for date, day_rows in grouped.items():
+            ordered = sorted(day_rows, key=lambda row: row['cet_cest_timestamp'])
+            if len(ordered) != config.backtest.execution_horizon_hours:
+                continue
+            metrics[(split_name, date)] = _build_daily_forecast_metric_row(
+                split_name,
+                date,
+                ordered,
+                side_signal_thresholds,
+                config,
+            )
+    return metrics
+
+
+def _build_daily_forecast_metric_row(
+    split_name: str,
+    date: str,
+    rows: list[dict[str, str]],
+    side_signal_thresholds: dict[str, float],
+    config: ProjectConfig,
+) -> dict[str, str]:
+    actual = [_float_or_zero(row.get('actual')) for row in rows]
+    point = [_float_or_zero(row.get('point_prediction')) for row in rows]
+    q30 = [_float_or_zero(row.get('prediction_q30')) for row in rows]
+    q70 = [_float_or_zero(row.get('prediction_q70')) for row in rows]
+    interval_widths = [
+        _float_or_zero(row.get('interval_upper_80')) - _float_or_zero(row.get('interval_lower_80'))
+        for row in rows
+    ]
+    actual_spread = max(actual) - min(actual)
+    predicted_spread = max(point) - min(point)
+    actual_top1 = _top_k_indices_local(actual, 1, reverse=True)
+    actual_bottom1 = _top_k_indices_local(actual, 1, reverse=False)
+    actual_top3 = _top_k_indices_local(actual, 3, reverse=True)
+    actual_bottom3 = _top_k_indices_local(actual, 3, reverse=False)
+    predicted_top1 = _top_k_indices_local(point, 1, reverse=True)
+    predicted_bottom1 = _top_k_indices_local(point, 1, reverse=False)
+    predicted_top3 = _top_k_indices_local(point, 3, reverse=True)
+    predicted_bottom3 = _top_k_indices_local(point, 3, reverse=False)
+    best_predicted_buy = min(range(len(q30)), key=lambda index: (q30[index], index))
+    best_predicted_sell = max(range(len(q70)), key=lambda index: (q70[index], -index))
+    realized_predicted_pair_spread = actual[best_predicted_sell] - actual[best_predicted_buy]
+    spread_capture_ratio = 0.0 if actual_spread <= 0 else max(realized_predicted_pair_spread, 0.0) / actual_spread
+
+    negative_metrics = _daily_binary_metrics(
+        actual=[
+            1.0 if price < config.forecast.negative_price_threshold_eur_per_mwh else 0.0
+            for price in actual
+        ],
+        scores=[_float_or_zero(row.get('side_negative_price_score')) for row in rows],
+        threshold=side_signal_thresholds.get('side_negative_price_score', 0.5),
+    )
+    low_metrics = _daily_binary_metrics(
+        actual=[
+            1.0 if price <= config.forecast.low_price_threshold_eur_per_mwh else 0.0
+            for price in actual
+        ],
+        scores=[_float_or_zero(row.get('side_low_price_score')) for row in rows],
+        threshold=side_signal_thresholds.get('side_low_price_score', 0.5),
+    )
+    aggregates = {
+        'negative_score_mean': _mean_field(rows, 'side_negative_price_score'),
+        'negative_score_max': _max_field(rows, 'side_negative_price_score'),
+        'low_score_mean': _mean_field(rows, 'side_low_price_score'),
+        'low_score_max': _max_field(rows, 'side_low_price_score'),
+        'profitable_cycle_score_mean': _mean_field(rows, 'side_profitable_cycle_score'),
+        'profitable_cycle_score_max': _max_field(rows, 'side_profitable_cycle_score'),
+        'profitable_sell_score_mean': _mean_field(rows, 'side_profitable_sell_score'),
+        'profitable_sell_score_max': _max_field(rows, 'side_profitable_sell_score'),
+    }
+    return {
+        'split': split_name,
+        'date': date,
+        'top1_hit': '1' if actual_top1 == predicted_top1 else '0',
+        'bottom1_hit': '1' if actual_bottom1 == predicted_bottom1 else '0',
+        'top3_hit_rate': _format_number(_overlap_rate(actual_top3, predicted_top3)),
+        'bottom3_hit_rate': _format_number(_overlap_rate(actual_bottom3, predicted_bottom3)),
+        'daily_rank_correlation': _format_optional_number(_safe_correlation(_rank_values(actual), _rank_values(point))),
+        'actual_spread': _format_number(actual_spread),
+        'predicted_spread': _format_number(predicted_spread),
+        'spread_capture_ratio': _format_number(spread_capture_ratio),
+        'interval_width_mean': _format_number(mean(interval_widths) if interval_widths else 0.0),
+        'interval_width_max': _format_number(max(interval_widths, default=0.0)),
+        'negative_price_precision': _format_optional_number(negative_metrics['precision']),
+        'negative_price_recall': _format_optional_number(negative_metrics['recall']),
+        'negative_price_predicted_hours': _format_number(negative_metrics['predicted_count']),
+        'negative_price_actual_hours': _format_number(negative_metrics['actual_count']),
+        'low_price_precision': _format_optional_number(low_metrics['precision']),
+        'low_price_recall': _format_optional_number(low_metrics['recall']),
+        'low_price_predicted_hours': _format_number(low_metrics['predicted_count']),
+        'low_price_actual_hours': _format_number(low_metrics['actual_count']),
+        **{key: _format_number(value) for key, value in aggregates.items()},
+    }
+
+
+def _build_forecast_dispatch_day_audit_rows(
+    forecast_metrics: dict[tuple[str, str], dict[str, str]],
+    daily_result_rows: list[dict[str, str]],
+    hourly_dispatch_rows: list[dict[str, str]],
+    regime_context: dict[str, object] | None,
+    config: ProjectConfig,
+) -> list[dict[str, str]]:
+    hourly_by_day: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+    for row in hourly_dispatch_rows:
+        if row.get('strategy_id') != 'opportunity_gated_band_dispatch':
+            continue
+        key = (row.get('split', ''), row.get('date', ''), row.get('strategy_id', ''))
+        hourly_by_day.setdefault(key, []).append(row)
+
+    actual_spreads = [
+        _float_or_zero(row.get('actual_spread'))
+        for row in forecast_metrics.values()
+    ]
+    high_spread_threshold = _empirical_quantile(actual_spreads, 0.75) if actual_spreads else 0.0
+    audit_rows: list[dict[str, str]] = []
+    for daily in daily_result_rows:
+        if daily.get('strategy_id') != 'opportunity_gated_band_dispatch':
+            continue
+        split_name = daily.get('split', '')
+        date = daily.get('date', '')
+        forecast = forecast_metrics.get((split_name, date), {})
+        hourly = hourly_by_day.get((split_name, date, 'opportunity_gated_band_dispatch'), [])
+        throughput = _float_or_zero(daily.get('throughput_mwh'))
+        daily_profit = _float_or_zero(daily.get('net_profit_after_degradation', daily.get('daily_profit')))
+        soc_end = _float_or_zero(daily.get('soc_end'))
+        initial_soc = _float_or_zero(daily.get('soc_start'))
+        carry_used = soc_end > config.battery.initial_soc_mwh + 1e-9
+        actual_spread = _float_or_zero(forecast.get('actual_spread'))
+        traded = throughput > 0.0
+        missed_spread_opportunity = actual_spread >= high_spread_threshold and not traded
+        hold_hours = _hold_hours_above_initial(hourly, config.battery.initial_soc_mwh)
+        audit_rows.append(
+            {
+                'split': split_name,
+                'date': date,
+                'regime_bucket': _day_regime_bucket(regime_context, split_name, date, daily.get('regime_bucket', '')),
+                'daily_profit': _format_number(daily_profit),
+                'negative_profit': '1' if daily_profit < 0 else '0',
+                'traded': '1' if traded else '0',
+                'throughput_mwh': _format_number(throughput),
+                'fallback_used': daily.get('opportunity_fallback_triggered', '0'),
+                'carry_used': '1' if carry_used else '0',
+                'close_type': _close_type(initial_soc, soc_end, config.battery.initial_soc_mwh),
+                'average_hold_hours_proxy': _format_number(hold_hours),
+                'missed_low_price_hours': daily.get('missed_low_price_hours', '0'),
+                'missed_negative_price_hours': daily.get('missed_negative_price_hours', '0'),
+                'missed_spread_opportunity': '1' if missed_spread_opportunity else '0',
+                'forecast_quality_bucket': _forecast_quality_bucket(forecast),
+                **{key: forecast.get(key, '') for key in _forecast_audit_metric_keys()},
+            }
+        )
+    return sorted(audit_rows, key=lambda row: (row['split'], row['date']))
+
+
+def _build_forecast_dispatch_bucket_audit_rows(day_rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    group_keys = (
+        'split',
+        'regime_bucket',
+        'fallback_used',
+        'carry_used',
+        'missed_spread_opportunity',
+        'forecast_quality_bucket',
+    )
+    grouped: dict[tuple[str, ...], list[dict[str, str]]] = {}
+    for row in day_rows:
+        grouped.setdefault(tuple(row.get(key, '') for key in group_keys), []).append(row)
+
+    bucket_rows: list[dict[str, str]] = []
+    for key_values, rows in sorted(grouped.items()):
+        profits = [_float_or_zero(row.get('daily_profit')) for row in rows]
+        bucket = {key: value for key, value in zip(group_keys, key_values)}
+        bucket.update(
+            {
+                'day_count': str(len(rows)),
+                'mean_daily_profit': _format_number(mean(profits) if profits else 0.0),
+                'negative_profit_share': _format_number(sum(1 for value in profits if value < 0) / len(profits) if profits else 0.0),
+                'traded_share': _format_number(_mean_numeric(rows, 'traded')),
+                'mean_throughput_mwh': _format_number(_mean_numeric(rows, 'throughput_mwh')),
+                'mean_rank_correlation': _format_number(_mean_numeric(rows, 'daily_rank_correlation')),
+                'mean_spread_capture_ratio': _format_number(_mean_numeric(rows, 'spread_capture_ratio')),
+                'mean_interval_width': _format_number(_mean_numeric(rows, 'interval_width_mean')),
+                'mean_hold_hours_proxy': _format_number(_mean_numeric(rows, 'average_hold_hours_proxy')),
+                'mean_profitable_cycle_score': _format_number(_mean_numeric(rows, 'profitable_cycle_score_mean')),
+                'mean_profitable_sell_score': _format_number(_mean_numeric(rows, 'profitable_sell_score_mean')),
+                'mean_low_score': _format_number(_mean_numeric(rows, 'low_score_mean')),
+                'mean_negative_score': _format_number(_mean_numeric(rows, 'negative_score_mean')),
+            }
+        )
+        bucket_rows.append(bucket)
+    return bucket_rows
+
+
+def _build_forecast_dispatch_learned_vs_handcrafted_rows(
+    split_market: dict[str, list[dict[str, str]]],
+    forecast_metrics: dict[tuple[str, str], dict[str, str]],
+    config: ProjectConfig,
+    regime_context: dict[str, object] | None,
+    state_value_context: StateValueContext | None,
+    spread_selection: dict[str, str],
+    opportunity_selection: dict[str, str],
+    adaptive_interval_width_threshold: float,
+    side_signal_thresholds: dict[str, float],
+    degradation_cost: float,
+    degradation_accounting_mode: str,
+) -> list[dict[str, str]]:
+    if state_value_context is None or not state_value_context.quality_passed:
+        return [
+            {
+                'split': '',
+                'date': '',
+                'status': 'skipped',
+                'reason': 'state_value_context_unavailable_or_quality_failed',
+            }
+        ]
+
+    saved_gate = state_value_context.online_gate_passed
+    saved_source = state_value_context.source
+    saved_reason = state_value_context.fallback_reason
+    state_value_context.online_gate_passed = None
+    state_value_context.source = 'learned_terminal_soc_value'
+    state_value_context.fallback_reason = ''
+    try:
+        learned_by_key: dict[tuple[str, str], dict[str, str]] = {}
+        handcrafted_by_key: dict[tuple[str, str], dict[str, str]] = {}
+        for split_name in ('validation', 'test', 'stress_test'):
+            if split_name not in split_market:
+                continue
+            handcrafted = _simulate_opportunity_audit_shadow(
+                split_market=split_market,
+                split_name=split_name,
+                config=config,
+                regime_context=regime_context,
+                state_value_context=None,
+                spread_selection=spread_selection,
+                opportunity_selection=opportunity_selection,
+                adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+                side_signal_thresholds=side_signal_thresholds,
+                degradation_cost=degradation_cost,
+                degradation_accounting_mode=degradation_accounting_mode,
+            )
+            learned = _simulate_opportunity_audit_shadow(
+                split_market=split_market,
+                split_name=split_name,
+                config=config,
+                regime_context=regime_context,
+                state_value_context=state_value_context,
+                spread_selection=spread_selection,
+                opportunity_selection=opportunity_selection,
+                adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+                side_signal_thresholds=side_signal_thresholds,
+                degradation_cost=degradation_cost,
+                degradation_accounting_mode=degradation_accounting_mode,
+            )
+            for row in handcrafted:
+                handcrafted_by_key[(split_name, row.get('date', ''))] = row
+            for row in learned:
+                learned_by_key[(split_name, row.get('date', ''))] = row
+    finally:
+        state_value_context.online_gate_passed = saved_gate
+        state_value_context.source = saved_source
+        state_value_context.fallback_reason = saved_reason
+
+    audit_rows: list[dict[str, str]] = []
+    for key in sorted(set(handcrafted_by_key) | set(learned_by_key)):
+        split_name, date = key
+        handcrafted = handcrafted_by_key.get(key, {})
+        learned = learned_by_key.get(key, {})
+        forecast = forecast_metrics.get(key, {})
+        handcrafted_profit = _float_or_zero(handcrafted.get('net_profit_after_degradation'))
+        learned_profit = _float_or_zero(learned.get('net_profit_after_degradation'))
+        handcrafted_throughput = _float_or_zero(handcrafted.get('throughput_mwh'))
+        learned_throughput = _float_or_zero(learned.get('throughput_mwh'))
+        handcrafted_soc_end = _float_or_zero(handcrafted.get('soc_end'))
+        learned_soc_end = _float_or_zero(learned.get('soc_end'))
+        audit_rows.append(
+            {
+                'split': split_name,
+                'date': date,
+                'status': 'compared',
+                'reason': '',
+                'regime_bucket': _day_regime_bucket(regime_context, split_name, date, learned.get('regime_bucket', handcrafted.get('regime_bucket', ''))),
+                'handcrafted_profit': _format_number(handcrafted_profit),
+                'learned_profit': _format_number(learned_profit),
+                'profit_delta_learned_minus_handcrafted': _format_number(learned_profit - handcrafted_profit),
+                'handcrafted_throughput_mwh': _format_number(handcrafted_throughput),
+                'learned_throughput_mwh': _format_number(learned_throughput),
+                'throughput_delta_learned_minus_handcrafted': _format_number(learned_throughput - handcrafted_throughput),
+                'handcrafted_soc_end': _format_number(handcrafted_soc_end),
+                'learned_soc_end': _format_number(learned_soc_end),
+                'soc_end_delta': _format_number(learned_soc_end - handcrafted_soc_end),
+                'handcrafted_carry': '1' if handcrafted_soc_end > config.battery.initial_soc_mwh + 1e-9 else '0',
+                'learned_carry': '1' if learned_soc_end > config.battery.initial_soc_mwh + 1e-9 else '0',
+                'fallback_used': learned.get('opportunity_fallback_triggered', handcrafted.get('opportunity_fallback_triggered', '')),
+                'forecast_quality_bucket': _forecast_quality_bucket(forecast),
+                **{field: forecast.get(field, '') for field in (
+                    'daily_rank_correlation',
+                    'spread_capture_ratio',
+                    'interval_width_mean',
+                    'interval_width_max',
+                    'profitable_cycle_score_mean',
+                    'profitable_sell_score_mean',
+                    'low_score_mean',
+                    'negative_score_mean',
+                )},
+            }
+        )
+    return sorted(
+        audit_rows,
+        key=lambda row: abs(_float_or_zero(row.get('profit_delta_learned_minus_handcrafted'))),
+        reverse=True,
+    )
+
+
+def _simulate_opportunity_audit_shadow(
+    split_market: dict[str, list[dict[str, str]]],
+    split_name: str,
+    config: ProjectConfig,
+    regime_context: dict[str, object] | None,
+    state_value_context: StateValueContext | None,
+    spread_selection: dict[str, str],
+    opportunity_selection: dict[str, str],
+    adaptive_interval_width_threshold: float,
+    side_signal_thresholds: dict[str, float],
+    degradation_cost: float,
+    degradation_accounting_mode: str,
+) -> list[dict[str, str]]:
+    charge_gate = _float_or_zero(opportunity_selection.get('charge_opportunity_score_gate', opportunity_selection.get('parameter_value')))
+    sell_gate = _float_or_zero(opportunity_selection.get('sell_opportunity_score_gate', charge_gate))
+    return _simulate_strategy_split(
+        split_rows=split_market.get(split_name, []),
+        strategy_id='opportunity_gated_band_dispatch',
+        battery_spec=config.battery,
+        config=config,
+        risk_multiplier=1.0,
+        spread_threshold=_float_or_zero(spread_selection.get('parameter_value')),
+        cvar_lambda=0.0,
+        price_band_margin=_float_or_zero(opportunity_selection.get('price_band_margin_eur_per_mwh')),
+        opportunity_score_gate=charge_gate,
+        charge_opportunity_score_gate=charge_gate,
+        sell_opportunity_score_gate=sell_gate,
+        dispatch_power_scale=_float_or_zero(opportunity_selection.get('dispatch_power_scale', '1')),
+        max_inventory_days=int(_float_or_zero(opportunity_selection.get('max_inventory_days'))),
+        battery_label='base',
+        market_zone=config.market.zone,
+        degradation_cost=degradation_cost,
+        degradation_accounting_mode=degradation_accounting_mode,
+        parameter_name='charge_opportunity_score_gate',
+        parameter_value=charge_gate,
+        adaptive_interval_width_threshold=adaptive_interval_width_threshold,
+        side_signal_thresholds=side_signal_thresholds,
+        regime_context=regime_context,
+        regime_parameters=None,
+        state_value_context=state_value_context,
+    )['daily_rows']
+
+
+def _build_forecast_dispatch_audit_note(
+    day_rows: list[dict[str, str]],
+    bucket_rows: list[dict[str, str]],
+    learned_rows: list[dict[str, str]],
+    state_value_context: StateValueContext | None,
+) -> str:
+    negative_days = [row for row in day_rows if row.get('negative_profit') == '1']
+    missed_days = [row for row in day_rows if row.get('missed_spread_opportunity') == '1']
+    fallback_days = [row for row in day_rows if row.get('fallback_used') == '1']
+    carry_days = [row for row in day_rows if row.get('carry_used') == '1']
+    compared_learned = [row for row in learned_rows if row.get('status') == 'compared']
+    learned_delta = sum(_float_or_zero(row.get('profit_delta_learned_minus_handcrafted')) for row in compared_learned)
+    worst_learned = compared_learned[0] if compared_learned else {}
+    forecast_pattern = _describe_forecast_pattern(negative_days or missed_days or fallback_days or carry_days)
+    learned_failure = (
+        'learned terminal comparison was skipped'
+        if not compared_learned
+        else (
+            f"learned terminal total delta={_format_number(learned_delta)}; "
+            f"largest absolute day={worst_learned.get('split', '')}/{worst_learned.get('date', '')} "
+            f"delta={worst_learned.get('profit_delta_learned_minus_handcrafted', '')}"
+        )
+    )
+    next_recommendation = _forecast_dispatch_next_recommendation(day_rows, compared_learned)
+    state_value_summary = (
+        'not available'
+        if state_value_context is None
+        else f"quality={state_value_context.quality_passed}, online_gate={state_value_context.online_gate_passed}, fallback={state_value_context.fallback_reason}"
+    )
+    return "\n".join(
+        [
+            "# Forecast-to-Dispatch Audit",
+            "",
+            "## Forecast Pattern",
+            f"- audited_days={len(day_rows)}, negative_profit_days={len(negative_days)}, missed_opportunity_days={len(missed_days)}, fallback_days={len(fallback_days)}, carry_days={len(carry_days)}",
+            f"- forecast pattern: {forecast_pattern}",
+            "",
+            "## Learned Terminal Failure",
+            f"- state_value_context: {state_value_summary}",
+            f"- learned terminal failure: {learned_failure}",
+            "",
+            "## Next Recommendation",
+            f"- next recommendation: {next_recommendation}",
+            "",
+            "## Bucket Coverage",
+            f"- bucket_rows={len(bucket_rows)}; use `{FORECAST_DISPATCH_BUCKET_AUDIT_FILE}` for regime/fallback/carry breakdown.",
+        ]
+    )
+
+
+def _describe_forecast_pattern(rows: list[dict[str, str]]) -> str:
+    if not rows:
+        return 'no target days available'
+    return (
+        f"mean_rank_corr={_format_number(_mean_numeric(rows, 'daily_rank_correlation'))}, "
+        f"mean_spread_capture={_format_number(_mean_numeric(rows, 'spread_capture_ratio'))}, "
+        f"mean_interval_width={_format_number(_mean_numeric(rows, 'interval_width_mean'))}, "
+        f"mean_profitable_cycle_score={_format_number(_mean_numeric(rows, 'profitable_cycle_score_mean'))}"
+    )
+
+
+def _forecast_dispatch_next_recommendation(
+    day_rows: list[dict[str, str]],
+    learned_rows: list[dict[str, str]],
+) -> str:
+    compared = [row for row in learned_rows if row.get('status') == 'compared']
+    learned_delta = sum(_float_or_zero(row.get('profit_delta_learned_minus_handcrafted')) for row in compared)
+    negative_days = [row for row in day_rows if row.get('negative_profit') == '1']
+    missed_days = [row for row in day_rows if row.get('missed_spread_opportunity') == '1']
+    target_rows = negative_days + missed_days
+    target_rank = _mean_numeric(target_rows, 'daily_rank_correlation') if target_rows else 1.0
+    target_capture = _mean_numeric(target_rows, 'spread_capture_ratio') if target_rows else 1.0
+    if compared and learned_delta < 0:
+        return 'value injection redesign'
+    if target_rows and (target_rank < 0.25 or target_capture < 0.5):
+        return 'forecast audit'
+    return 'stop strategy line'
+
+
+def _forecast_audit_metric_keys() -> tuple[str, ...]:
+    return (
+        'top1_hit',
+        'bottom1_hit',
+        'top3_hit_rate',
+        'bottom3_hit_rate',
+        'daily_rank_correlation',
+        'actual_spread',
+        'predicted_spread',
+        'spread_capture_ratio',
+        'interval_width_mean',
+        'interval_width_max',
+        'negative_price_precision',
+        'negative_price_recall',
+        'negative_price_predicted_hours',
+        'negative_price_actual_hours',
+        'low_price_precision',
+        'low_price_recall',
+        'low_price_predicted_hours',
+        'low_price_actual_hours',
+        'negative_score_mean',
+        'negative_score_max',
+        'low_score_mean',
+        'low_score_max',
+        'profitable_cycle_score_mean',
+        'profitable_cycle_score_max',
+        'profitable_sell_score_mean',
+        'profitable_sell_score_max',
+    )
+
+
+def _top_k_indices_local(values: list[float], k: int, reverse: bool) -> set[int]:
+    return set(
+        index
+        for index, _ in sorted(
+            enumerate(values),
+            key=lambda item: (item[1], -item[0]) if reverse else (item[1], item[0]),
+            reverse=reverse,
+        )[:k]
+    )
+
+
+def _overlap_rate(actual_indices: set[int], predicted_indices: set[int]) -> float:
+    if not actual_indices:
+        return 0.0
+    return len(actual_indices & predicted_indices) / len(actual_indices)
+
+
+def _rank_values(values: list[float]) -> list[float]:
+    indexed = sorted(enumerate(values), key=lambda item: (item[1], item[0]))
+    ranks = [0.0] * len(values)
+    for rank, (index, _) in enumerate(indexed):
+        ranks[index] = float(rank)
+    return ranks
+
+
+def _daily_binary_metrics(actual: list[float], scores: list[float], threshold: float) -> dict[str, float | None]:
+    predicted = [1.0 if score >= threshold else 0.0 for score in scores]
+    true_positive = sum(1 for actual_value, predicted_value in zip(actual, predicted) if actual_value == 1.0 and predicted_value == 1.0)
+    predicted_count = sum(predicted)
+    actual_count = sum(actual)
+    precision = None if predicted_count == 0 else true_positive / predicted_count
+    recall = None if actual_count == 0 else true_positive / actual_count
+    return {
+        'precision': precision,
+        'recall': recall,
+        'predicted_count': predicted_count,
+        'actual_count': actual_count,
+    }
+
+
+def _mean_field(rows: list[dict[str, str]], field: str) -> float:
+    values = [_float_or_zero(row.get(field)) for row in rows]
+    return mean(values) if values else 0.0
+
+
+def _max_field(rows: list[dict[str, str]], field: str) -> float:
+    return max((_float_or_zero(row.get(field)) for row in rows), default=0.0)
+
+
+def _hold_hours_above_initial(hourly_rows: list[dict[str, str]], initial_soc: float) -> float:
+    if not hourly_rows:
+        return 0.0
+    return float(
+        sum(
+            1
+            for row in hourly_rows
+            if max(_float_or_zero(row.get('soc_start')), _float_or_zero(row.get('soc'))) > initial_soc + 1e-9
+        )
+    )
+
+
+def _close_type(initial_soc: float, ending_soc: float, baseline_soc: float) -> str:
+    if ending_soc > baseline_soc + 1e-9:
+        return 'cross_day_carry'
+    if abs(ending_soc - initial_soc) <= 1e-9:
+        return 'same_day_flat'
+    if ending_soc < initial_soc - 1e-9:
+        return 'net_discharge'
+    return 'net_charge'
+
+
+def _day_regime_bucket(
+    regime_context: dict[str, object] | None,
+    split_name: str,
+    date: str,
+    fallback: str = '',
+) -> str:
+    if regime_context is None:
+        return fallback or 'normal'
+    regimes_by_split = regime_context.get('regimes_by_split', {})
+    if not isinstance(regimes_by_split, dict):
+        return fallback or 'normal'
+    split_map = regimes_by_split.get(split_name, {})
+    if not isinstance(split_map, dict):
+        return fallback or 'normal'
+    return str(split_map.get(date, fallback or 'normal'))
+
+
+def _forecast_quality_bucket(forecast: dict[str, str]) -> str:
+    rank = _float_or_none(forecast.get('daily_rank_correlation'))
+    capture = _float_or_none(forecast.get('spread_capture_ratio'))
+    if rank is None or capture is None:
+        return 'unknown'
+    if rank >= 0.6 and capture >= 0.75:
+        return 'high'
+    if rank >= 0.25 and capture >= 0.5:
+        return 'medium'
+    return 'low'
+
+
+def _mean_numeric(rows: list[dict[str, str]], field: str) -> float:
+    values = [
+        value
+        for value in (_float_or_none(row.get(field)) for row in rows)
+        if value is not None
+    ]
+    return mean(values) if values else 0.0
+
+
+def _float_or_zero(value: object) -> float:
+    parsed = _float_or_none(value)
+    return 0.0 if parsed is None else parsed
+
+
+def _float_or_none(value: object) -> float | None:
+    try:
+        if value is None or value == '':
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_optional_number(value: float | None) -> str:
+    return '' if value is None else _format_number(value)
+
+
+def _safe_correlation(left: list[float], right: list[float]) -> float | None:
+    if len(left) != len(right) or len(left) < 2:
+        return None
+    left_mean = mean(left)
+    right_mean = mean(right)
+    left_centered = [value - left_mean for value in left]
+    right_centered = [value - right_mean for value in right]
+    left_norm = math.sqrt(sum(value * value for value in left_centered))
+    right_norm = math.sqrt(sum(value * value for value in right_centered))
+    if left_norm <= 1e-12 or right_norm <= 1e-12:
+        return None
+    return sum(a * b for a, b in zip(left_centered, right_centered)) / (left_norm * right_norm)
+
+
+def _population_std(values: list[float]) -> float:
+    return pstdev(values) if len(values) > 1 else 0.0
 
 
 def _build_terminal_soc_values(
